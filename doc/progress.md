@@ -1,0 +1,253 @@
+# 首轮推进证据与接线缺口
+
+本文记录本轮直接观测与源码调查；任务顺序仍由`../PLAN.md`拥有。没有commit或push，没有改Zero。
+
+## 已执行的窄切片
+
+`ONS-002-B`部分完成：`tests/process_probe/src/child.c`独立编译/link/objcopy，派生`child.bin`与build目录中的`child_image.h`；父程序只把此测试成员装入新memory object，再经public construction建立process、map code/stack、create/start thread、WAIT读取状态。没有新bundle成员schema、Kernel专用入口或私有头。该打包只适用于测试证人，不是正式应用安装协议。
+
+父进程顺序启动两个独立子进程，分别要求公开WAIT返回正常退出状态0和7；校验record size/version、reason、process/winning-thread identity以及audit cookie。代码seal和map复用现有契约。成功后close各handle；不把WAIT/close解释为join或最终净页回收。失败尝试terminate直接child及有界WAIT，最终root process-exit保留断言号；不声称子树清理保证。
+
+实际运行：
+
+- `out/child-wait-smoke/`：GCC消费者，runner exit 0，诊断为root thread-exit。
+- `out/child-wait-clang-smoke/`：Clang消费者，runner exit 0，同样root thread-exit。
+- `out/child-wait-bad-smoke/`：错误预期fixture，runner exit 1；`dump-diagnostic.json`显示process-exit status `000000000000006d`，对应父程序断言109（WAIT status不等于预期），不是panic或timeout。
+
+共同Kernel输入为`../zero/output/scaffold-results/debug/20261010T161229.175085Z-debug-93561/build-inputs`，TCG/SMP1/q35/Intel IOMMU deny-all/OVMF。各run的manifest记录实际EFI、bundle、runner与firmware摘要。此Kernel产物是历史输入，不追认成当前Zero HEAD的构建验证。GCC/Clang只指ones消费者，不代表双compiler Kernel matrix。
+
+重要限制：root terminal dump是诊断及完成类别事实，不是用户态ABI semantic-result oracle；目前缺独立public completion通道。上述运行证明路径得到支持性证据，不能把`ONS-002-B`完整门禁写成PASS；也未验证USER_FAULT子进程、最终回收、跨进程IPC或服务关闭。`tools/smoke.py`仍是启动smoke，不是业务结果裁判。
+
+复跑（在ones根目录；evidence输出目录必须新建且不得存在）：
+
+    python3 tools/export_abi.py --zero ../zero --consumer process --output out/abi-process
+    python3 tools/build.py --abi out/abi-process --packer ../zero/scripts/pack-root-bundle.py --program child-wait --output out/child-wait
+    python3 tools/smoke.py --zero ../zero --kernel ../zero/output/scaffold-results/debug/20261010T161229.175085Z-debug-93561/build-inputs --firmware /usr/share/ovmf/OVMF.fd --build out/child-wait --output out/new-child-smoke
+
+已有snapshot应复用，不能覆盖；Clang使用`--cc clang`；反向fixture使用`--bad-expectation`及独立output。反向runner非零本身不是充分证据，必须核对具体断言。
+
+`ONS-003-D`部分完成：`drivers/ps2/src/decode.c`私有Set 2字节解析，支持第一消费者的WASD、空格、Enter、Esc、方向键；make/break、E0、非法重复prefix、未知字节及Pause有界丢弃在host测试中运行。它没有PIO/IRQ、controller事务或按键状态owner，不能叫完整键盘driver。controller必须先证明关闭translation及scan set，分离回复字节；丢字节/超时/parity错误后reset。Pause截断后若不reset可能吞后续数据，不能把有界丢弃称为自同步恢复。
+
+    python3 -m unittest discover -s tests -v
+
+## ONS-002-A：公开接线调查（源码证据）
+
+### ONS-002-C新增IPC窄证人
+
+`--consumer ipc`导出额外公开endpoint头，`--program ipc-probe`构建独立父/子测试成员。父程序创建两条深度1的endpoint队列，将receive-only请求handle和send-only回复handle派生到child，启动后发送带既有transaction_tag/opcode字段的私有测试消息。子程序验证请求并回复opcode+1、关闭自己的handle，然后process-exit；父程序验证回复和公开WAIT记录，再显式shutdown/close endpoint。未引入ones正式服务协议、shared buffer或Kernel ABI。
+
+实际证据：
+
+- `out/ipc-aligned-gcc-smoke/`：GCC消费者，runner exit 0。
+- `out/ipc-aligned-clang-smoke/`：Clang消费者，runner exit 0。
+- `out/ipc-aligned-bad-smoke/`：故意改错回复预期，runner exit 1；诊断process-exit断言115（`0000000000000073`），不是timeout/panic。
+- `out/ipc-verification.json`保存GCC及负例的实际命令、退出码、输出；各smoke manifest绑定实际产物。
+- `python3 -m unittest discover -s tests -v`：5项通过；PS/2测试分别用GCC/Clang及UBSan执行，增加全部256个首字节后reset恢复证人。
+
+发现并修复child入口对齐：原本thread直接进入C函数，Clang生成movaps时不满足SysV函数入口栈对齐，guest触发父程序断言114。只增加`tests/process_probe/src/start.S`对齐后call C函数、同步entry与构建，Clang同一路径变绿。旧失败证据在`out/ipc-probe-clang-smoke/`，旧反汇编可由其child.elf复查；不以关优化或禁用SSE掩盖问题。
+
+复跑：先用新目录导出`--consumer ipc`快照；build指定`--program ipc-probe`，可加`--cc clang`或`--bad-expectation`；smoke使用相同显式Kernel输入与新的证据目录。
+
+仍是部分完成：root dump只用于诊断，不是public ABI semantic oracle；IPC、无权请求、peer death及带WAIT的receive关闭返回已有窄证人，但尚未证明waiter登记后唤醒，也无正式runtime封装。失败清理仍只尝试直接child，未承诺资源预算恢复，不声称完整ONS-002-C PASS。
+
+- bootstrap类型：Zero `include/zero/experimental/construction.h:185`；root domain及bundle范围显式交付，不猜slot编号。Kernel producer在`src/kernel/production_init.c:136`；入口参数由thread bootstrap交付。
+- process/thread/map接口：`construction.h`的descriptor与syscall区域；已有真实public消费者`user/integration/root_bundle/tail_launch.c:91-198`证明可追踪的调用形状。ones独立编写窄证人，没有迁移其supervisor策略。
+- WAIT：`include/zero/experimental/wait.h:111-139`是公开exit record和descriptor；本轮父程序直接验证其字段，不消费私有dump里的子进程布局。
+- bundle多member：`scripts/pack-root-bundle.py:38,75,110`支持opaque tail但不解释用户态成员；正式成员目录、验证和launch policy不是现成的ones契约。本轮测试仅嵌入独立编译child，不冒称完成正式多member安装。
+- IPC窄证人已有guest witness，但不能把它扩写为正式服务runtime、public completion或最终资源回收保证。
+
+## ONS-003-A：硬件路径缺口（源码证据）
+
+PCI catalog目前不是BAR authority：`src/kernel/device_graph/catalog.c:13-58`从PCI fact投影vendor/device/class/subclass/prog-if摘要，没有Bochs BAR资源publication。`src/arch/x86_64/main.c:186-209`stage graph摘要，另发布COM2专用profile。`src/kernel/device/catalog_bootstrap.c:102-127`只允许authorized root打开catalog，一次交付后消费bootstrap引用。
+
+因此公开MMIO syscall存在不代表Bochs能claim。下一步需要明确BAR事实与可claim资源如何由唯一owner登记、绑定occupant identity、验证范围/属性及撤销；不能在ones硬编码物理地址，不能复制COM2 profile给任意PCI设备。
+
+PS/2当前未找到公开专用资源接线：交叉盘点`src/`、`include/`和`doc/`后，生产代码仍没有`PNP0303`、`PNP0F13`、`i8042`或controller publication；命中仅为third-party uACPI宏和roadmap原则。该结果不能断言硬件不存在，只能证明目前已查链路没有向ones交付controller端口/IRQ资源；缺口不是键盘字节parser不够。
+
+QEMU Bochs规格参考：https://www.qemu.org/docs/master/specs/standard-vga.html 。PCI `1234:1111`，BAR0 framebuffer，BAR2寄存器MMIO；不假设固定framebuffer地址。
+
+## ONS-007：uACPI迁移不是新方向
+
+Zero `doc/roadmap/device-graph.md:215-248`为CONFIRMED：完整uACPI、AML、namespace、GPE/Notify进入独立`firmware_service`，Kernel只保留不可绕过的table事实验证、受限broker与interrupt机制。
+
+实际仍在Kernel：`src/arch/x86_64/acpi/acpi.c:466,472`调用uACPI initialize/namespace load；`device_graph/firmware.c`消费Kernel产生的firmware/PCI关系。不能把这些私有事实视为ones已获授权。
+
+路线已确定，细节尚非自动批准。先盘点immutable table snapshot、typed boot事实、OpRegion broker、SCI/GPE event和Kernel消费者的依赖；拟议第一迁移切片为只读table输入与用户态namespace初始化的可验证路径，真实AML的OpRegion访问未获授权时必须拒绝。不要为了迁移先授予任意physical/PIO/PCI config authority，也不要把整个AML interpreter放入device_manager。
+
+本轮将`ONS-007-A`源码盘点收口到`doc/firmware-service-audit.md`：确认`main.c`中的启动调用链、Kernel OSL的table/SystemMemory映射、PCIConfig/SystemIO broker、SCI handler和未实现的deferred work入口，并形成只读immutable table snapshot候选。该候选仍未确认；snapshot schema、broker syscall、worker/SCI ACK及service crash语义继续保持待决，不实现userspace uACPI。
+
+## ONS-004-A：Doom初查（未导入）
+
+候选`ozkl/doomgeneric`，`git ls-remote`实测master commit `dcb7a8dbc7a16ce3dda29382ac9aae9d77d21284`。GitHub API metadata请求403 rate-limit，改用git refs查询成功。前期raw/master文本仅作调查，未作为固定快照输入，也未复制源码进ones。
+
+平台入口包括DG_Init、DG_DrawFrame、DG_SleepMs、DG_GetTicksMs、DG_GetKey、DG_SetWindowTitle；默认像素路径为uint32_t，另有CMAP256分支。真实WAD后端依赖fopen/fclose/fseek/fread和分配；只接画帧钩子不足以运行。
+
+许可证文本是GPLv2，WAD后端文件声明GPLv2-or-later；这不是one-license覆盖全树审计。Zero禁止复制/近似改写GPL实现，因此正式移植须先确认独立第三方应用的来源、分发/链接/许可边界，不能把调查源码改写进ones runtime。WAD尚未选择，不导入商业资源。
+
+来源：https://github.com/ozkl/doomgeneric ，raw的`doomgeneric/doomgeneric.h`、`doomgeneric/w_file_stdc.c`与`LICENSE`。
+
+本轮将调查收口到`doc/doom-dependency-audit.md`：固定ref为`dcb7a8dbc7a16ce3dda29382ac9aae9d77d21284`，逐项记录平台钩子、启动顺序、stdio WAD后端、GPLv2边界和未决的源码/WAD identity。实际重新读取固定ref的四个raw URL；没有下载、导入或修改第三方源码，也没有导入WAD。因此`ONS-004-A`仍未完成，待维护者确认许可/分发边界及合法WAD来源。
+
+## 独立审查处置
+
+### ONS-002-C本轮继续推进：无权请求与权限放大反证
+
+在不新增Kernel ABI或测试后门的前提下，补了一个真实跨进程capability权限证人：
+
+- 正常child只持有request endpoint的`RECEIVE | CLOSE`，先尝试`SEND`，必须得到`-SYSCALL_EPERM`，然后才消费请求并向reply endpoint发送回复。
+- `--bad-rights`构建变体故意向child授予`SEND`；child会以状态`204`退出。父端的非阻塞WAIT必须观察到这个错误结果并以状态`117`失败，不能把它混成timeout或reply错误。
+- 正常构建：`out/ipc-probe-next/`；正常QEMU证据：`out/ipc-probe-next-smoke/`，runner exit 0。
+- 权限放大坏例：`out/ipc-probe-bad-rights/`；QEMU runner exit 1，解码`out/ipc-probe-bad-rights-smoke/receipt/serial.log`得到`main_status=0x75`（117），`main_source=process-exit`、`reason=root-main-thread-exit`。这证明命中了用户态断言，但仍不是public completion。
+
+该证人覆盖“无权请求被拒绝”和“错误权利使反证变红”，不证明capability authority的完整生命周期、peer-death处理或最终资源回收。
+
+### ONS-003-A：设备接线调查继续收口
+
+本轮没有硬编码设备地址或新增Kernel authority，只核对Zero当前公开面与实现路径：
+
+- `zero/experimental/device.h`已经公开Catalog scan、view/proposal/receipt/claim、PIO、MMIO和IRQ接口；其中Bochs VGA class identity为`QEMU_BOCHS_VGA`，PCI属性记录可表达vendor/device/class，资源记录可表达MMIO/PIO/IRQ及generation。
+- syscall dispatcher确实把`CATALOG_OPEN`、`MMIO_MAP`、`PIO_READ/WRITE`和IRQ操作接到Kernel实现；这证明入口存在，不证明ones root已经获得catalog handle、设备claim或具体资源安装。
+- `device-graph.md`的已确认边界要求PCI trusted scanner只发布安全事实，userspace负责匹配/选择；claim必须绑定精确identity、generation、resource和安全组，不能从`1234:1111`或扫描记录自行铸造authority。
+- 显示首个可实现切片仍需一个真实root可观察证人：catalog打开结果、扫描到Bochs实体、view resource记录、proposal/receipt提交与commit、安装到ones进程的MMIO mapping，以及失败时的撤销终态。当前ones没有这个consumer和证据链，因此本轮不实现Bochs寄存器或固定framebuffer地址。
+- 进一步追到真实启动路径：`production_init.c`在root thread启动前调用`device_catalog_bootstrap_init(process)`，随后`device_catalog_bootstrap_open(process)`只允许这个production process成功、只交付一次catalog capability；因此设备接线不是“Kernel没有交付入口”，而是ones尚未消费这条一次性交付接口。集成测试`src/integration/tests/device.c`已有scan/view/claim的Kernel侧调用形状，但它不是ones用户态证据。
+
+调查结论：`ONS-003-A`仍尚未完成，但阻塞点已收窄到ones consumer：需要导出`device.h`、让root实际调用catalog-open/scan/view，并在同一真实路径上记录claim和失败回收。不能直接复制Kernel集成测试或把它当用户态证据。PS/2端口与IRQ同样不能由现有头文件推断已授权。
+
+### ONS-003-A窄consumer：catalog/view只读路径
+
+已新增`tests/device_probe/src/main.c`，只使用显式`device.h`、`execution.h`和`capability.h`，不调用claim、PIO、MMIO或IRQ：root打开一次catalog，创建scan，逐个取得view，按带padding的record span读取并校验header，关闭view/scan/catalog。Bochs class只作“至多一个”的一致性检查；当前环境没有把缺少Bochs实体伪装成成功条件。
+
+- ABI快照：`out/abi-device/`，由`tools/export_abi.py --consumer device`生成。
+- 构建产物：`out/device-probe/`，`program=device-probe`。
+- QEMU证据：`out/device-probe-smoke/`，GCC Debug / QEMU TCG / SMP1；runner exit 0，说明root实际消费catalog/scan/view并正常关闭公开handles后THREAD_EXIT。
+- 早期证人曾错误地把`header.size`与返回span直接比较，QEMU命中用户态105；按Zero实现的`align_up(header.size, 8)`修正后重新构建并跑通。这只证明record framing读取，不证明Bochs资源或claim authority。
+- 当前probe又校验每个view恰有一个summary、summary的`generation/identity`非空、每个resource record与summary的identity/generation一致，且resource数量等于summary声明；加入这些不变量后重新构建和QEMU smoke仍通过。
+- 追查严格Bochs探测未命中的根因：Zero源码中`QEMU_BOCHS_VGA` class identity目前只被integration `device.c`作为期望值引用，未找到production PCI/catalog publication将该class绑定到实际PCI function；x86启动路径明确发布的是ACPI device graph和COM2 profile。故不能把“QEMU存在标准VGA”推断成当前Catalog已有可claim的Bochs实体，这个缺口属于Zero publication/设备事实接线，不由ones私自补齐。
+- 继续追到更窄的跨仓缺口：`src/kernel/device_graph/catalog.c`当前把每个PCI entity发布成`PCI_SUMMARY` class，只发布vendor/device/class/subclass/prog-if五个property，且没有填充MMIO/PIO/IRQ resource record；因此即使ones识别到`1234:1111`，仍没有可供proposal请求的资源key、generation-bound resource或claim输入。要实现Bochs backend，Zero侧至少需要经治理确认的PCI资源publication与Bochs分类策略，不能在ones把PCI property解释成硬件authority。
+
+`deleg_279d81db`为只读fresh-context review，其报告针对早期路径与产物；之后目录迁移及IPC变更不自动继承完整复审结论。
+
+- completion缺口：`DUPLICATE`，保留DEC-001及ONS-002-B/C部分完成状态。绕过guest断言直接thread-exit仍可能通过启动smoke，所以dump不得提升为ABI verdict。
+- child TU include闭包漏检：`ACCEPTED`，审查返回前已将child.o/child-start.o纳入(source,object)审计；新增child-only私有头拒绝证人，并在临时clone中移除child.o审计确认该输入会被放行。只说明定向修复，不提升为全工具安全证明。
+- 未登记snapshot头可使用：`ACCEPTED`，实际依赖的snapshot头集合必须是manifest headers的子集；已登记头仍按摘要校验。新增删除execution.h登记但保留并改动文件的拒绝测试；禁用集合检查实测该测试变红，恢复后通过。
+- 非零正常退出不等于USER_FAULT/TERMINATED：`ACCEPTED`，本轮只验证NORMAL的0/7，不称异常退出覆盖。
+- 失败清理仅best-effort：`ACCEPTED`，terminate/WAIT返回值不用于宣称成功，不证明最终回收；后续正式runtime须单独明确失败路径。
+
+复跑`python3 -m unittest discover -s tests -v`；最新总数以实际运行日志为准，早期5项记录保留为历史证据。未执行修复后的fresh-context复审；IPC与硬件整体仍未闭合。
+
+## 待确认清单
+
+- `DEC-001`：ones用户态public completion承载与parser owner；它要与Kernel diagnostic dump语义分离，复用transport不等于复用oracle。倾向复用既有公开通信机制交付有界typed结果，而非新增Kernel测试后门。
+- `DEC-002`：Bochs BAR资源authority接线及PS/2资源发现；先形成Zero候选和独立review，不复制专用fixture的authority。
+- `DEC-003`：display buffer提交/复用/退出协议与input overflow恢复；此轮不实现未经确认的共享生命周期。
+
+### `DEC-006`：PCI resource publication → Bochs claim（独立待决任务）
+
+要解决的矛盾：PCI scanner已经拥有硬件观察事实，但当前Catalog只给userspace一份PCI属性投影；Bochs driver需要BAR范围、cache policy、generation和可撤销claim，不能从vendor/device property自行推导。直接把BAR暴露出去最短，却会把观察事实误变成authority；继续只给summary则ones永远无法合法建立MMIO effect。
+
+候选方向：
+
+- 最小收口：PCI graph adapter在发布实体时附带经过Kernel验证的typed resource facts（BAR、PIO/IRQ如适用、resource epoch和安全组），Catalog仍只投影事实；userspace以精确identity/generation/resource key提交profile，Kernel proposal重新验证范围、隔离和撤销。代价是要冻结resource record字段、BAR cache policy、共享/不可claim语义和PCI removal/revalidation失败结果。
+- 临时专用接线：只为Bochs建立一个PCI-specific publication/backend，把`1234:1111`映射成固定profile。代价是会复制PCI/Bochs authority判断，绕过device graph的通用资源事实，且未来换显示设备必须再造一套；不建议采用。
+- 继续只读调查：ones先消费PCI property并记录“找到候选但无resource”，不创建claim。代价是不能推进显示效果，但不会制造未确认的硬件authority；这是当前默认路径。
+
+建议保留第一方向作为Zero侧`PROPOSED`候选，未获确认前执行第三方向。必须先红的证人：resource key/generation不匹配、BAR范围外请求、非claimable/shared resource、设备移除后的旧view/旧proposal，均应在Kernel proposal或MMIO map阶段具体拒绝；不能用ones property parser通过代替。验收需要同一QEMU产物下的catalog record、合法claim/MMIO、每类拒绝和revoke terminal证据，并由Zero fresh context审查ownership与失败清理。
+- `DEC-004`：独立Doom应用依赖和合法WAD来源；此轮未下载/导入第三方依赖。
+- `DEC-005`：firmware_service迁移的第一个精确接口切片；高层职责已确认，当前待定的是受限交付及失败语义，不重新争论应不应该迁移。
+
+`ONS-003-D` controller authority再做一次交叉盘点：Zero `src/`与`include/`中没有生产`i8042`、`PNP0303`、`PNP0F13`或PS/2 controller接线；命中仅为third-party uACPI的`ACPI_IA_PC_8042`宏和roadmap中关于legacy port I/O的原则说明。该零结果不能证明硬件不存在，只能证明当前已查源码没有向ones交付controller port/IRQ authority；因此仍停在host parser子集。
+
+### `DEC-001` public completion审计
+
+新增`doc/public-completion-audit.md`，只记录现有路径、候选方向和必须先红的证人，不实现新契约。endpoint仅可作guest内部候选，当前缺获授权输出消费者及guest→host桥，host不能凭guest handle读取endpoint。先调查完整输出链，再确认record schema、提交/重复/缺失/死亡语义及runner verdict owner。现有WAIT、endpoint reply和Kernel terminal dump均不自动升级为正式public completion。
+
+### `ONS-002-C`窄证人：endpoint owner-death / peer-death
+
+新增`--peer-death`构建变体，仅消费Zero已有公开endpoint的`lifetime_owner_process`、`INSPECT`和生命周期字段，不新增ABI或Kernel测试入口。父进程把两个endpoint绑定到新建child作为lifetime owner；child完成请求/回复并正常退出；父进程随后通过公开`ENDPOINT_INSPECT`验证reply endpoint进入`DEAD`，同时具备`SEND_CLOSED`、`RECEIVE_CLOSED`、`OWNER_DEATH_TRIGGERED`且队列为空。该证人把“child退出触发endpoint关闭”与WAIT终态分开观察。
+
+实际证据：
+
+- `out/ipc-peer-death-3/manifest.json`与`out/ipc-peer-death-clang-2/manifest.json`：分别为GCC/Clang、`program=ipc-probe`、`peer_death=true`，记录`root.bnd`摘要及parent源码摘要。
+- `out/ipc-peer-death-3-smoke/`与`out/ipc-peer-death-clang-2-smoke/`：QEMU TCG/SMP1均runner exit 0；两份`dump.json`均为`root-main-thread-exit`、`main_source=thread-exit`、无root failure status。
+- 首次变体曾因遗漏`PROCESS_RIGHT_BIND_LIFETIME`命中用户态状态111；补齐该真实前置权限后重新构建并通过。该失败是权限配置证人，不计入成功路径。
+- 反向变体`out/ipc-peer-death-bad-smoke/`故意把生命周期预期改为`LIVE`，runner返回1；`receipt/serial.log`明确记录`main_source=process-exit`、`main_status=0x76`（断言118），不是timeout/panic。这证明新增owner-death断言本身能被错误预期击穿。
+- 初版peer-death在Clang下曾因父进程与owner-death关闭reply endpoint存在竞态命中断言114；当前peer-death变体只用普通IPC发送启动child，然后等待owner退出并检查endpoint terminal state，正常IPC的reply检查仍由非peer-death变体覆盖。这样没有把调度偶然性当作生命周期证据。
+- waiter变体`out/ipc-peer-waiter-2-smoke/`让父进程在reply endpoint上调用带WAIT及deadline的receive，返回`-SYSCALL_EOBJCLOSED`；QEMU TCG/SMP1 runner exit 0。child立即退出，未先观察waiter登记，因此不排除receive进入时endpoint已经关闭，不能证明阻塞后唤醒。反向变体`out/ipc-peer-waiter-bad-smoke/`把预期改成`-SYSCALL_EAGAIN`，runner返回1且`main_status=0x77`（断言119），只证明返回值检查能被错误预期击穿。
+- Clang waiter复跑：`out/ipc-peer-waiter-clang/`与`out/ipc-peer-waiter-clang-smoke/`构建和QEMU TCG/SMP1均通过；GCC/Clang覆盖均受上述登记观测缺口限制。
+- `python3 -m unittest discover -s tests -v`：10/10通过；`python3 -m py_compile tools/*.py tests/*.py`和`git diff --check`通过。
+
+边界：这证明Zero当前endpoint owner-death公开状态可被ones消费，不证明service crash后的正式重启策略、所有待者唤醒交错、最终进程资源回收或public completion协议；仍不将root dump当业务结果。
+
+### 迁移欠账同步与第一确认切片
+
+源码基线：Zero `c41766bd1ddbb99d0c44ff15edbe912cfb72411e`，同步前工作树干净；ones仍为未提交工作树。本轮仅文档，不产生新host/guest运行证据。
+
+唯一确认顺序见`PLAN.md`，第一项`ONS-007-A-MCFG`候选归`doc/firmware-service-audit.md`。`DEV-001`完整解释器、`DEV-004`rich设备策略、`DEV-007`integration交付是未闭合职责，不据扫描启动工程。production embedded root已退；已删除driver不列作可搬代码。`RT-003`及Root自述/报告对象保持暂停。
+
+本轮直接重读`pci.c:15-103`与ones `parent.c:115-133`、`child.c:15-19`，核实MCFG表内借用及waiter证据边界；扫描其余模块的结论沿用只读审计，不冒称本轮重新构建或执行。
+
+## ONS-007-A1：host目录与闭包实验
+
+以下为目录模型首轮历史证据；后续真实库执行和复审处置见本节下文，不标整体A1完成：
+
+- A1.1/A1.2：`services/firmware_service/src/table_directory.py`实现RO目录、signature多实例索引、orig_base子区间解析、XSDT/RSDT→FADT→DSDT闭包及typed拒绝。包含重复地址、原地址重叠、目录越界、元数据与字节不符、stale generation和预算检查。动态userspace table身份未实现，输入仅为单snapshot generation。
+- A1.3：新建bytearray复制完整SDT，验证两个副本、mutable外部源、其他snapshot字节不被改变；源view为只读。该结果不是Zero memory object创建/映射证据，也不是DataTableRegion执行。
+- A1.4：未执行uACPI、namespace或guest。建议先批准使用本地Zero uACPI为显式host外部依赖，保持不下载、不导入源码、不改Kernel；接线调查见`firmware-service-audit.md`。
+- A1.5：第一轮fresh review `deleg_c67a1637`实际独立执行12项firmware测试通过。ACCEPTED两项finding：builder在预算检查前消费全部输入；构造坏输入泄漏普通ValueError。已改为每次追加前预算拒绝及typed错误，并加消费次数/短表/零generation/地址溢出证人；尚待定向复核。review不能替代guest或库执行。
+
+复跑入口（output必须新建）：
+
+    python3 tools/verify_firmware_model.py --output out/new-firmware-model
+
+直接证据：`out/firmware-model-reviewed/evidence.json`记录最终模型/测试/验证脚本SHA-256、正常全套测试日志，以及逐项移除generation、kind、checksum、orig-range overlap、complete-copy检查后各自命中的具体FAIL。修改只在临时clone，正常源码不变。第一轮checksum mutation被另一NOT_FOUND拒绝遮蔽，保留`out/firmware-model-first/`失败记录；最终改为只损坏root creator字段而保持引用合法，mutation明确观察到缺checksum检查会放行。
+
+两仓状态：Zero HEAD仍`c41766bd1ddbb99d0c44ff15edbe912cfb72411e`，仅原有`doc/status/current_todo.md`差异；ones全部为未提交工作树。不commit/push。本切片没有运行QEMU或Zero生产构建。
+
+### A1.3/A1.4：真实本地uACPI host执行
+
+维护者已批准“仅接本地uACPI的host实验”；输入固定Zero现有MIT库commit `9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd`，要求库工作树干净。库source group取自其`source/files.cmake`；没有下载、复制库或修改Zero。`tools/verify_firmware_bootstrap.py`是可选入口，不被普通ones构建/单测隐式导入。
+
+真实执行：iasl编译自有`namespace.asl` → GCC/Clang编译完整uACPI及`host_osl.c`为host shared library → ctypes OSL调用目录resolver取得private table backing → `uacpi_initialize` → `uacpi_namespace_load` → eval。
+
+- 正常：initialize与namespace均返回0，`ANSW`返回42；`COPY`真实执行DataTableRegion写OEM revision并返回`0x12345678`，private DSDT字节匹配，原snapshot全字节不变。
+- 未登记SystemMemory：`HWRD`触发`0x0dead000`地址map，resolver返回NOT_FOUND，OSL返回`UACPI_MAP_FAILED`，eval返回1（mapping failed），没有raw physical fallback。
+- checksum合法但root引用未登记：initialize返回1，不执行namespace；缺DSDT、坏DSDT checksum、表声明长度超snapshot：initialize可返回0，但namespace返回6（NOT_FOUND），不得把initialize单独成功称bootstrap通过。
+- GCC、Clang均使用UBSan/no-recover和`-Werror`，各五种输入实际通过；Clang首次因shared UBSan runtime未链接而失败，已显式使用其shared runtime与rpath，保留失败证据，不冒称首次PASS。
+
+证据：`out/firmware-bootstrap-gcc-final/evidence.json`、`out/firmware-bootstrap-clang-linked/evidence.json`。每份保存精确编译命令、状态、库输入/产物SHA-256、结构化OSL请求及eval结果。历史失败为`out/firmware-bootstrap-gcc-first/`与`out/firmware-bootstrap-clang-final/`；前者暴露checksum坏例可能到namespace才失败，后者为链接设施问题。
+
+复跑（从ones根目录，新output）：
+
+    python3 tools/verify_firmware_bootstrap.py --uacpi ../zero/src/third-party/uacpi --output out/new-firmware-bootstrap --cc gcc
+
+Clang用`--cc clang`。回归`python3 -m unittest discover -s tests -v`实际24项通过，归档于`out/firmware-bootstrap-regression.json`。host fixture是hardware-reduced、单线程且有限表集合；尚未验证真实固件、Zero memory object、guest、FACS/SCI、动态Load生命周期或最终ABI。bootstrap复审`deleg_f6e1b201`进行中，不先标A1.5完成。
+
+补充反向证人：`tools/verify_firmware_bootstrap_mutations.py`先核构建输入及shared library/AML摘要，再复用已通过的产物；仅在临时副本改变接线。实际命令：
+
+    python3 tools/verify_firmware_bootstrap_mutations.py --artifacts out/firmware-bootstrap-clang-linked --output out/firmware-bootstrap-negative
+
+green正常返回0；跳过namespace、跳过`COPY`、把未登记地址错误alias到private DSDT三种变体均返回1，并输出完整结构化语义结果。最后一项直接观察`HWRD`错误成功，正常验收拒绝该结果；不执行raw physical map，也不故意写RO snapshot制造宿主segfault。证据为`out/firmware-bootstrap-negative/evidence.json`。这证明三个具体接线错误会被验收抓住，不扩展为RO page protection或全部OSL policy证明。
+
+### Bootstrap复审处置：`deleg_f6e1b201`
+
+三项中级finding均ACCEPTED并修复，定向fresh复核`deleg_318cb292`均判CLOSED，未新增finding；复核只读源码和既有evidence，不冒称重新构建：
+
+- snapshot别名oracle：改成运行前后独立SHA-256，evidence保存两份摘要及private DSDT写前/后OEM revision；不以同一bytes引用的相等比较证明native写隔离。
+- HWRD宽泛失败：固定`UACPI_STATUS_MAPPING_FAILED`及`(0xdead000,4,not_found)`；对其注入`INTERNAL_ERROR`的定向测试实际先FAIL、修后PASS。hardware callback计数0仅证明这些callback未执行，SystemMemory拒绝单独在resolver记录。
+- checksum因果证据：坏例必须完整映射DSDT且没有resolver拒绝；新增同字节修改、仅修复checksum的成功对照`checksum-repaired`，真实namespace及COPY均成功。NOT_FOUND仍是该库路径的终态，不重标成BAD_CHECKSUM。其余负例固定准确地址/长度/错误tuple。
+
+修后同一verifier在GCC/Clang+UBSan各运行六模式，命令同上，output分别为`out/firmware-bootstrap-gcc-review-fixed/`、`out/firmware-bootstrap-clang-review-fixed/`，均exit 0。三项显式oracle回归命令为`python3 tools/test_firmware_bootstrap_oracle.py out/firmware-bootstrap-clang-review-fixed`；不会由普通unittest隐式引入外部库。三个接线mutation也重跑，`out/firmware-bootstrap-negative-review-fixed/evidence.json`全部命中具体FAIL。默认24项unit回归通过。
+
+旧GCC `gcc-final`记录的是Clang链接设施修复前的verifier identity，不能与旧Clang结果合称同一脚本运行；新两份evidence替代其作为当前验收入口，旧目录保留追溯。复审确认private backing正常路径存活至reset、map sentinel正确，无当前越界raw fallback；callback没有用途参数，仍只证明登记地址对应private表、未登记地址拒绝，不证明全部SystemMemory访问拒绝。
+
+### 2026-10-24 联合 smoke 复跑（Zero 设备 ABI epoch 2 后）
+
+用当前 Zero（HEAD `11b7e76`，设备 ABI epoch 2、P2a ECAM protect）的 VT-d build-inputs 复跑 `child-wait`：
+
+    python3 tools/smoke.py --zero ../zero \
+      --kernel ../zero/output/scaffold-results/debug/20261024T140858.619403Z-debug-169182/build-inputs \
+      --firmware /usr/share/ovmf/OVMF.fd --build out/child-wait --output out/new-child-smoke-vtd
+
+结果：PASS。dump 包含 `zero.dump.root-terminal.experimental`，`main_state=exited`、`main_source=thread-exit`；kernel build identity `4dd8f6e0197f...`，EFI SHA-256 `46193db8...`，ones root.bnd `d21ebd2e...`。证据在 `out/new-child-smoke-vtd/`。
+
+说明：第一次误用 `production-generic-acceptance-completion` 的 build-inputs，该变体没有 VT-d 隔离前提，按设计在 `source-isolation` 拒绝发布 root；不是 ones 回归。异常路径 `child-wait-bad` 仍被 runner 判为 `root main terminal facts mismatch`，ONS-002-B 的 USER_FAULT/回收门禁仍未闭合。另：Zero 已移除 uACPI，`src/third-party/uacpi` 不再存在，本文档上方 firmware bootstrap 的复跑命令已不可执行，相关 evidence 只作历史追溯。
