@@ -254,8 +254,8 @@ green正常返回0；跳过namespace、跳过`COPY`、把未登记地址错误al
 
     python3 tools/verify_firmware_bootstrap.py --uacpi third_party/uacpi --output out/new-firmware-bootstrap --cc gcc
 
-### 2026-10-24 uACPI vendored 与 host 复跑
+### 2026-10-24 uACPI submodule 与 host 复跑
 
-从 Zero 旧 submodule 的对象库导出 pin `9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd` 的 `source/`、`include/`、`LICENSE` 到 `third_party/uacpi`（MIT，`VENDORED.md` 记录来源与升级规则），不修改第三方源码。`tools/verify_firmware_bootstrap.py` 现在接受 vendored 目录：`VENDORED.md` 必须包含同一 pin，输入摘要包含该文件。
+ones 以 submodule 引入 uACPI：`.gitmodules` 指向 `https://github.com/uACPI/uACPI`，pin 为 tag `6.0.0`（`9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd`，MIT）。不修改第三方源码；升级须同时改 pin 与 `tools/verify_firmware_bootstrap.py` 的 `PIN`。host 验证只覆盖接线，不重新验证 uACPI 实现本身。
 
-GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-repaired、missing-dsdt、bad-length）均通过，证据在 `out/firmware-bootstrap-vendored-gcc/evidence.json` 与 `out/firmware-bootstrap-vendored-clang/evidence.json`。这是 host 私有 snapshot 的证据，不是 guest ACPI 输入或设备 publication 的证明。
+GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-repaired、missing-dsdt、bad-length）均通过，证据在 `out/firmware-bootstrap-submodule-gcc/evidence.json` 与 `out/firmware-bootstrap-submodule-clang/evidence.json`，`uacpi_commit=9c9b26d...`。这是 host 私有 snapshot 的证据，不是 guest ACPI 输入或设备 publication 的证明。
