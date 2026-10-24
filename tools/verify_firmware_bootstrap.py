@@ -165,15 +165,23 @@ def main():
     uacpi, output = args.uacpi.resolve(), args.output.resolve()
     if output.exists():
         parser.error("output must not exist")
-    commit = subprocess.check_output(["git", "-C", str(uacpi), "rev-parse", "HEAD"], text=True).strip()
-    if commit != PIN or subprocess.check_output(["git", "-C", str(uacpi), "status", "--porcelain"], text=True).strip():
-        parser.error("uACPI must be the clean pinned local input")
+    vendored = uacpi / "VENDORED.md"
+    if vendored.is_file():
+        if PIN not in vendored.read_text():
+            parser.error("vendored uACPI does not match the pinned commit")
+        commit = PIN
+    else:
+        commit = subprocess.check_output(["git", "-C", str(uacpi), "rev-parse", "HEAD"], text=True).strip()
+        if commit != PIN or subprocess.check_output(["git", "-C", str(uacpi), "status", "--porcelain"], text=True).strip():
+            parser.error("uACPI must be the clean pinned local input")
     output.mkdir(parents=True)
     owner = ROOT / "tests/firmware_bootstrap/src"
     sources = [uacpi / "source" / name for name in re.findall(r"\b[\w]+\.c\b", (uacpi / "source/files.cmake").read_text())]
     inputs = [*sources, *sorted((uacpi / "include").rglob("*.h")), uacpi / "source/files.cmake",
               uacpi / "LICENSE", owner / "host_osl.c", owner / "namespace.asl",
               Path(__file__).resolve(), ROOT / "services/firmware_service/src/table_directory.py"]
+    if (uacpi / "VENDORED.md").is_file():
+        inputs.append(uacpi / "VENDORED.md")
     evidence = {"scope": "host-uacpi-only", "uacpi_commit": commit,
                 "inputs": {str(p): digest(p) for p in inputs}, "commands": []}
     sanitizer_link = []

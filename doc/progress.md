@@ -250,4 +250,12 @@ green正常返回0；跳过namespace、跳过`COPY`、把未登记地址错误al
 
 结果：PASS。dump 包含 `zero.dump.root-terminal.experimental`，`main_state=exited`、`main_source=thread-exit`；kernel build identity `4dd8f6e0197f...`，EFI SHA-256 `46193db8...`，ones root.bnd `d21ebd2e...`。证据在 `out/new-child-smoke-vtd/`。
 
-说明：第一次误用 `production-generic-acceptance-completion` 的 build-inputs，该变体没有 VT-d 隔离前提，按设计在 `source-isolation` 拒绝发布 root；不是 ones 回归。异常路径 `child-wait-bad` 仍被 runner 判为 `root main terminal facts mismatch`，ONS-002-B 的 USER_FAULT/回收门禁仍未闭合。另：Zero 已移除 uACPI，`src/third-party/uacpi` 不再存在，本文档上方 firmware bootstrap 的复跑命令已不可执行，相关 evidence 只作历史追溯。
+说明：第一次误用 `production-generic-acceptance-completion` 的 build-inputs，该变体没有 VT-d 隔离前提，按设计在 `source-isolation` 拒绝发布 root；不是 ones 回归。异常路径 `child-wait-bad` 仍被 runner 判为 `root main terminal facts mismatch`，ONS-002-B 的 USER_FAULT/回收门禁仍未闭合。另：Zero 已移除 uACPI，本文档上方 firmware bootstrap 的复跑命令已不可执行；uACPI 已按同一 pin 迁入 `third_party/uacpi`，复跑用：
+
+    python3 tools/verify_firmware_bootstrap.py --uacpi third_party/uacpi --output out/new-firmware-bootstrap --cc gcc
+
+### 2026-10-24 uACPI vendored 与 host 复跑
+
+从 Zero 旧 submodule 的对象库导出 pin `9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd` 的 `source/`、`include/`、`LICENSE` 到 `third_party/uacpi`（MIT，`VENDORED.md` 记录来源与升级规则），不修改第三方源码。`tools/verify_firmware_bootstrap.py` 现在接受 vendored 目录：`VENDORED.md` 必须包含同一 pin，输入摘要包含该文件。
+
+GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-repaired、missing-dsdt、bad-length）均通过，证据在 `out/firmware-bootstrap-vendored-gcc/evidence.json` 与 `out/firmware-bootstrap-vendored-clang/evidence.json`。这是 host 私有 snapshot 的证据，不是 guest ACPI 输入或设备 publication 的证明。
