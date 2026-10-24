@@ -21,6 +21,7 @@ ones 不是 Kernel 的第二份实现，而是一组可替换的用户态组件�
 - `tools/export_abi.py`：从指定 Zero 工作树导出本次消费者需要的公开头快照
 - `tools/build.py`：使用快照独立构建 init 与 bundle
 - `tools/smoke.py`：调用 Zero 的现有 Scaffold runner 做联合启动验收
+- `tools/verify_device_producer.py`：host uACPI PNP0501 发现原型（只读表，不产生硬件 effect）
 - `tests/`：ones 自身的边界测试
 - `third_party/uacpi/`：uACPI submodule（MIT，pin `9c9b26d`），只作为 firmware_service 的构建输入
 - `PLAN.md`：唯一推进顺序

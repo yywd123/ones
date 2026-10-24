@@ -259,3 +259,14 @@ green正常返回0；跳过namespace、跳过`COPY`、把未登记地址错误al
 ones 以 submodule 引入 uACPI：`.gitmodules` 指向 `https://github.com/uACPI/uACPI`，pin 为 tag `6.0.0`（`9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd`，MIT）。不修改第三方源码；升级须同时改 pin 与 `tools/verify_firmware_bootstrap.py` 的 `PIN`。host 验证只覆盖接线，不重新验证 uACPI 实现本身。
 
 GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-repaired、missing-dsdt、bad-length）均通过，证据在 `out/firmware-bootstrap-submodule-gcc/evidence.json` 与 `out/firmware-bootstrap-submodule-clang/evidence.json`，`uacpi_commit=9c9b26d...`。这是 host 私有 snapshot 的证据，不是 guest ACPI 输入或设备 publication 的证明。
+
+### 2026-10-24 S1：uACPI PNP0501 发现原型（host）
+
+    python3 tools/verify_device_producer.py --output out/device-producer-gcc-final --cc gcc
+
+- 合成 DSDT：`\_SB.COM2`（`PNP0501`、`_UID 2`、`_CRS` IO `0x2f8/8` + IRQ 3 level/high）。
+- uACPI 枚举 namespace，求 `_HID`/`_UID`/`_CRS`，输出 candidate：locator `LEGACY_IO 0x2f8/8`、class `16550`、instance `COM2`、PIO `0x2f8/8`、IRQ 3 level/high。
+- GCC 与 Clang 均 PASS；坏 `_CRS`（`Memory32Fixed`）返回 -7 且不产出记录。
+- 证据：`out/device-producer-gcc-final/evidence.json`、`out/device-producer-clang-final/evidence.json`。
+- 边界：host 私有快照；没有 publish syscall、claim、driver 或 guest 证据。
+- 实现警告：uACPI 的 `uacpi_resource` 类型化数据在 union 成员（`resource->io`/`resource->irq`）里，不能把 `resource` 强转成 `uacpi_resource_io *`；强转会读到头部字段并得到全 0。
