@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--bad-rights", action="store_true")
     parser.add_argument("--peer-death", action="store_true")
@@ -27,8 +27,8 @@ def main():
     parser.add_argument("--bad-peer-waiter", action="store_true")
 
     args = parser.parse_args()
-    if args.bad_rights and args.program != "ipc-probe":
-        parser.error("--bad-rights requires ipc-probe")
+    if args.bad_rights and args.program not in ("ipc-probe", "device-claim"):
+        parser.error("--bad-rights requires ipc-probe or device-claim")
     if args.peer_death and args.program != "ipc-probe":
         parser.error("--peer-death requires ipc-probe")
     if args.bad_peer_death and not args.peer_death:
@@ -47,10 +47,17 @@ def main():
              "-nostdlib", "-fno-pie", "-fno-pic", "-fno-stack-protector",
              "-fno-asynchronous-unwind-tables", "-mno-red-zone", "-m64",
              "-I" + str(abi / "include"), "-MMD"]
+    if args.bad_expectation:
+        flags += ["-DONES_BAD_EXPECTATION=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S", ROOT / "init/src/main.c"]
     child_sources = []
     if args.program == "device-probe":
         sources[1] = ROOT / "tests/device_probe/src/main.c"
+    elif args.program == "device-claim":
+        sources[1] = ROOT / "tests/device_claim_probe/src/main.c"
+        child_sources = [ROOT / "tests/device_claim_probe/src/child.c",
+            ROOT / "tests/process_probe/src/child.ld",
+            ROOT / "tests/process_probe/src/start.S"]
     elif args.program != "initial":
         sources[1] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
@@ -60,6 +67,7 @@ def main():
             if args.peer_waiter:
                 flags += ["-DONES_PEER_DEATH_WAITER=1"]
 
+    if child_sources:
         with (output / "child-build.log").open("w") as log:
             for command in ([args.cc, *flags, "-c", str(child_sources[0]), "-o", str(output / "child.o")],
                 [args.cc, *flags, "-c", str(child_sources[2]), "-o", str(output / "child-start.o")],
@@ -73,8 +81,6 @@ def main():
         (output / "child_image.h").write_text("static const unsigned char child_image[] = {"
             + ",".join(str(byte) for byte in data) + "};\n")
         flags += ["-I" + str(output)]
-        if args.bad_expectation:
-            flags += ["-DONES_BAD_EXPECTATION=1"]
         if args.bad_rights:
             flags += ["-DONES_BAD_RIGHTS=1"]
         if args.peer_death:

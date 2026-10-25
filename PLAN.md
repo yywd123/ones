@@ -9,7 +9,8 @@
 - ONS-001既有联合证据来自当时的Zero工作树，只绑定 `out/smoke/manifest.json` 中记录的Kernel EFI、bundle、runner和firmware摘要；不能追认成后续commit的验证。
 - Zero已另行提交并push存档；ones尚无提交。开始goal时重新检查两仓status和HEAD，不从本计划推断实时状态。
 - 本轮进度与证据见`doc/progress.md`：ONS-002-B已有GCC/Clang guest支持性证据及错误预期断言，但缺独立public completion与异常退出证人，不标完整PASS；ONS-003-D完成host解析子集，未接controller。ONS-002-A/003-A/004-A调查为部分完成。
-- ONS-002-C已有父/子endpoint请求回复、无权请求、owner-death terminal state及带WAIT的receive返回`EOBJCLOSED`证人，GCC/Clang消费者与反向断言均有证据；尚未先观察waiter登记，不能称已证明阻塞后唤醒。仍缺正式runtime封装、最终资源回收和public completion，不标整体完成。
+- `ONS-002-C`已有父/子endpoint请求回复、无权请求、owner-death terminal state及带WAIT的receive返回`EOBJCLOSED`证人，GCC/Clang消费者与反向断言均有证据；尚未先观察waiter登记，不能称已证明阻塞后唤醒。仍缺正式runtime封装、最终资源回收和public completion，不标整体完成。
+- `ONS-003-A`的 COM2 claim 窄切片已由 `device-claim` 在 guest 完成：catalog/scan 找到 locator、INERT child、profile/proposal/receipt/commit、child 通过安装的 PIO cap 写 0x2f8，control revoke 到 TERMINAL_RELEASED；负例（缺 `INSTALL_CAPABILITY`、错 `view_resource_key`）分别命中 process-exit 201/202。证据见 `doc/progress.md`。这不是完整 `ONS-003-A`：Bochs/display/PS2/IRQ 投递未做，host uACPI 原型仍不代表 guest publication。
 
 ## 顺序
 

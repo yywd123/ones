@@ -1,4 +1,4 @@
-/* 真实root设备目录窄证人：只读catalog/view，不claim、不触碰硬件作用。 */
+/* 真实root设备目录窄证人：只读catalog/view，校验 COM2 locator；不claim、不触碰硬件作用。 */
 #include <zero/experimental/device.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/capability.h>
@@ -25,6 +25,7 @@ void ones_init(void) {
     if (scan < 0) finish(102);
     unsigned bochs = 0;
     unsigned views = 0;
+    unsigned com2_seen = 0;
     for (;;) {
         zero_experimental_device_scan_next_descriptor_t next = {
             .size = sizeof(next), .epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH,
@@ -38,6 +39,15 @@ void ones_init(void) {
         unsigned class_match = 0;
         unsigned have_summary = 0;
         unsigned resource_records = 0;
+        unsigned locator_records = 0;
+        zero_experimental_device_locator_record_t view_locator = {0};
+        uint64_t pio_detail_key = 0;
+        unsigned have_pio_detail = 0;
+        struct {
+            uint64_t key;
+            uint64_t length;
+            uint16_t type;
+        } resources[16] = {0};
         zero_experimental_device_identity_t view_identity = {0};
         uint64_t view_generation = 0;
         uint16_t expected_resources = 0;
@@ -71,22 +81,67 @@ void ones_init(void) {
                 zero_experimental_device_view_resource_record_t *resource =
                     (zero_experimental_device_view_resource_record_t *)record;
                 if (resource->header.size != sizeof(*resource) || !have_summary
+                    || resource_records >= 16
                     || resource->owning_generation != view_generation
                     || resource->owning_identity.low != view_identity.low
                     || resource->owning_identity.high != view_identity.high)
                     finish(110);
+                resources[resource_records].key = resource->resource_key;
+                resources[resource_records].length = resource->logical_length;
+                resources[resource_records].type = resource->resource_type;
                 ++resource_records;
+            } else if (header->type == ZERO_EXPERIMENTAL_DEVICE_RECORD_DEVICE_LOCATOR
+                && bytes >= (long)sizeof(zero_experimental_device_locator_record_t)) {
+                zero_experimental_device_locator_record_t *locator =
+                    (zero_experimental_device_locator_record_t *)record;
+                if (locator->header.size != sizeof(*locator) || locator_records != 0)
+                    finish(113);
+                view_locator = *locator;
+                ++locator_records;
+            } else if (header->type == ZERO_EXPERIMENTAL_DEVICE_RECORD_PIO_DETAIL
+                && bytes >= (long)sizeof(zero_experimental_device_pio_detail_record_t)) {
+                zero_experimental_device_pio_detail_record_t *detail =
+                    (zero_experimental_device_pio_detail_record_t *)record;
+                if (detail->header.size != sizeof(*detail)) finish(114);
+                if (detail->base == 0x2f8 && detail->length == 8) {
+                    if (have_pio_detail) finish(114);
+                    pio_detail_key = detail->resource_key;
+                    have_pio_detail = 1;
+                }
             }
             cursor += (uint32_t)bytes;
         }
         if (!have_summary) finish(111);
         if (resource_records != expected_resources) finish(112);
+        if (locator_records != 1) finish(115);
+        int is_com2 = view_locator.kind == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO
+            && view_locator.legacy_base == 0x2f8 && view_locator.legacy_length == 8;
+        if (is_com2) {
+            if (com2_seen) finish(116);
+            com2_seen = 1;
+            if (view_locator.evidence
+                    != ZERO_EXPERIMENTAL_DEVICE_LOCATOR_EVIDENCE_PROVIDER_ATTESTED)
+                finish(117);
+            if (!have_pio_detail) finish(118);
+            unsigned pio_match = 0;
+            for (unsigned i = 0; i < resource_records; i++)
+                if (resources[i].key == pio_detail_key
+                    && resources[i].type == ZERO_EXPERIMENTAL_DEVICE_RESOURCE_PIO
+                    && resources[i].length == 8)
+                    pio_match = 1;
+            if (!pio_match) finish(119);
+        }
         if (class_match) ++bochs;
         if (invoke(SYSCALL_CAP_CLOSE, next.view_handle, 0, 0, 0, 0, 0)) finish(106);
     }
     if (invoke(SYSCALL_CAP_CLOSE, scan, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, catalog, 0, 0, 0, 0, 0)) finish(107);
     if (views == 0 || bochs > 1) finish(108);
+#ifdef ONES_BAD_EXPECTATION
+    if (com2_seen) finish(120);
+#else
+    if (!com2_seen) finish(120);
+#endif
     invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
 }

@@ -270,3 +270,22 @@ GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-re
 - 证据：`out/device-producer-gcc-final/evidence.json`、`out/device-producer-clang-final/evidence.json`。
 - 边界：host 私有快照；没有 publish syscall、claim、driver 或 guest 证据。
 - 实现警告：uACPI 的 `uacpi_resource` 类型化数据在 union 成员（`resource->io`/`resource->irq`）里，不能把 `resource` 强转成 `uacpi_resource_io *`；强转会读到头部字段并得到全 0。
+
+### 2026-10-24 G1：COM2 claim 切片（guest）
+
+`tools/build.py --program device-claim` 新增一个窄消费者：root 打开 catalog/scan 找到 COM2 locator（LEGACY_IO 0x2f8/8），创建 INERT child，按公开 profile 记录提出 PIO+IRQ claim，解析 proposal install records 得到 receipt/control/bundle/pio/irq 句柄，commit 后等待 receipt COMMITTED；child 通过安装到它表里的 PIO cap 初始化 UART 并写 `G`。父进程 WAIT 正常退出后 revoke control，receipt 到 TERMINAL_RELEASED。
+
+    python3 tools/export_abi.py --zero ../zero --consumer device --output out/abi-g1
+    python3 tools/build.py --abi out/abi-g1 --packer ../zero/scripts/pack-root-bundle.py --program device-claim --output out/device-claim-g1b
+    python3 tools/smoke.py --zero ../zero --kernel ../zero/output/scaffold-results/debug/20261024T140858.619403Z-debug-169182/build-inputs --firmware /usr/share/ovmf/OVMF.fd --build out/device-claim-g1b --output out/device-claim-g1b-smoke
+
+结果：runner exit 0，`main_source=thread-exit`；`receipt/com2.log` 末尾字节 `0x47`（`G`），bundle `9500f0cb…`，com2.log `39ce2b07…`。这是 guest 真实 claim/PIO 证据，不是 host 合成。
+
+负例（固定红例状态，runner 非零是预期）：
+- `--bad-rights`：child 创建时不安装 `INSTALL_CAPABILITY`，`CLAIM_PROPOSE` 必须 `-EPERM`；命中后 process-exit 201（`0xc9`）。证据 `out/device-claim-bad-rights3-smoke/`，bundle `677365f7…`。
+- `--bad-expectation`：把 PIO `view_resource_key` 改坏，`CLAIM_PROPOSE` 必须 `-EINVAL`；命中后 process-exit 202（`0xca`）。证据 `out/device-claim-bad-key2-smoke/`，bundle `200eb3ec…`。
+- stale generation：guest 侧没有 publish/update 入口，无法构造；由 Zero host 单测 `unittests/device_discovery_test.c` 的 `discovery_describe_and_stale_test` 覆盖旧 view 值 `-ESTALE`、新 view 值 0，`./scaffold debug-matrix host-unittest` 4/4 PASS。
+
+工具修正：`--bad-expectation` 原来只在有 child_sources 时加宏，`device-probe` 会被静默忽略；现对所有 program 生效。`--bad-rights` 允许 `device-claim`。Zero runner 把 `com2.log` 加入成功 receipt，避免成功路径丢掉第二串口证据。ones 自身 `out/abi-device` 也按当前 Zero 头重新导出；旧快照没有 `DEVICE_LOCATOR` 记录，导致 `test_device_probe_build` 编译失败。
+
+未覆盖：publish syscall/update、退休/换代/incarnation 变化、PCI、IRQ 投递/服务、display/PS2；ONS-003-A 仍不是完整完成。
