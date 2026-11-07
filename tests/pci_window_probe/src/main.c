@@ -74,8 +74,26 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             PCI_ECAM_MAP_BYTES) != 0)
         fail(110);
 
+    /* close 时仍有映射：依赖回调必须在线性化点拆掉 PTE。 */
+    if (zero_experimental_pci_window_map(window, 0, PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_VA) != 0)
+        fail(113);
     if (invoke(SYSCALL_CAP_CLOSE, window, 0, 0, 0, 0, 0) != 0)
         fail(106);
+
+    uint64_t window2 = 0;
+    if (zero_experimental_pci_window_open((uint64_t)catalog, 0, &window2) != 0
+            || !window2)
+        fail(114);
+    if (zero_experimental_pci_window_map(window2, 0, PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_VA) != 0)
+        fail(115);
+    if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_VA,
+            PCI_ECAM_MAP_BYTES) != 0)
+        fail(116);
+    if (invoke(SYSCALL_CAP_CLOSE, window2, 0, 0, 0, 0, 0) != 0)
+        fail(117);
+
     if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)catalog, 0, 0, 0, 0, 0) != 0)
         fail(107);
     invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
