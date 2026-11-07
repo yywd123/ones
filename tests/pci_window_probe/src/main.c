@@ -192,6 +192,30 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             (uintptr_t)&publish, 0, 0, 0, 0) != 0)
         fail(130);
 
+    /* 错误 vendor 不能借已有记录绕过 Kernel config 复核。 */
+    publish.expected_generation = 1;
+    publish.locator.vendor_id ^= 1;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, (uint64_t)catalog,
+            (uintptr_t)&publish, 0, 0, 0, 0) != -SYSCALL_EINVAL)
+        fail(131);
+    publish.locator.vendor_id ^= 1;
+
+    long scan = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_SCAN,
+        (uint64_t)catalog, 0, 0, 0, 0, 0);
+    if (scan < 0)
+        fail(132);
+    zero_experimental_device_scan_next_descriptor_t next = {
+        .size = sizeof(next),
+        .epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH,
+    };
+    long item = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_SCAN_NEXT,
+        (uint64_t)scan, (uintptr_t)&next, 0, 0, 0, 0);
+    if (item != ZERO_EXPERIMENTAL_DEVICE_SCAN_ITEM || !next.view_handle)
+        fail(133);
+    if (invoke(SYSCALL_CAP_CLOSE, next.view_handle, 0, 0, 0, 0, 0)
+            || invoke(SYSCALL_CAP_CLOSE, (uint64_t)scan, 0, 0, 0, 0, 0))
+        fail(134);
+
     /* catalog authority 关闭后，window 必须被吊销，不能再 MAP。 */
     uint64_t window3 = 0;
     if (zero_experimental_pci_window_open((uint64_t)catalog, 0, &window3) != 0
