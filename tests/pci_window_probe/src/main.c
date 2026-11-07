@@ -94,8 +94,17 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (invoke(SYSCALL_CAP_CLOSE, window2, 0, 0, 0, 0, 0) != 0)
         fail(117);
 
+    /* catalog authority 关闭后，window 必须被吊销，不能再 MAP。 */
+    uint64_t window3 = 0;
+    if (zero_experimental_pci_window_open((uint64_t)catalog, 0, &window3) != 0
+            || !window3)
+        fail(118);
     if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)catalog, 0, 0, 0, 0, 0) != 0)
         fail(107);
+    if (zero_experimental_pci_window_map(window3, 0, PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_VA) >= 0)
+        fail(119);
+    (void)invoke(SYSCALL_CAP_CLOSE, window3, 0, 0, 0, 0, 0);
     invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
 }
