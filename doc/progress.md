@@ -314,3 +314,26 @@ RSDP physical）。ones root 新增最小消费者，不启动 uACPI：
 边界：这只证明 RSDP 页读取和 window map/unmap 接线；uACPI initialize/namespace、
 XSDT/RSDT/FADT/DSDT 解析、OSL alloc/mutex、OpRegion/SCI/GPE 均未接入。`FWTB` snapshot
 仍是 Kernel 生成的过渡事实，但 ones root 当前路径不依赖它。
+
+### 2026-11-07 T-FW-4b：guest uACPI initialize/namespace_load
+
+在同一 FWMW/window 路径上接入 freestanding uACPI（`third_party/uacpi`，pin 不变）：
+
+- root 预映射全部 window region 到 `0x60000000..0x70000000` 的只读 VA；
+  `uacpi_kernel_map` 只在这些 region 内做物理到 VA 换算，未登记地址返回
+  `UACPI_MAP_FAILED`；
+- uACPI heap 由 8 MiB `memory_object` 创建并映射为 RW，bump allocator 只服务本次
+  root 生命周期；
+- PCI/IO read 返回 `0xFF`、write 为 no-op，IRQ handler 只登记软件 token；
+  这是“无硬件 authority”的显式 stub，不产生真实 PCI/IO/IRQ effect；
+- `uacpi_initialize`（NO_ACPI_MODE、bad checksum/signature fatal、proactive checksum）
+  与 `uacpi_namespace_load` 均返回 0，随后通过 `uacpi_namespace_root` 找到 `\_SB`。
+
+复跑：
+
+    python3 tools/build.py --abi out/abi-firmware --packer ../zero/scripts/pack-root-bundle.py --program uacpi --output out/build-uacpi
+    python3 tools/smoke.py --zero ../zero --kernel ../zero/output/scaffold-results/debug/<production-vtd-run>/build-inputs --firmware /usr/share/ovmf/OVMF.fd --build out/build-uacpi --output out/smoke-uacpi
+
+结果：runner exit 0，`main_source=thread-exit`；证据在 `out/smoke-uacpi/`。
+边界：没有验证 `_INI`、设备枚举、OpRegion/PIO/PCI 实际访问、SCI/GPE、驱动或
+FACS；`namespace_load` 成功不等于设备已发布。T-FW-4a 的 RSDP 只读证据仍保留。

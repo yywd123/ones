@@ -1,9 +1,9 @@
 /*
  * ones root 的最小固件窗口证人：
  *   1. 从 construction bootstrap 找到 FWMW capability；
- *   2. 用 FWMW 携带的 RSDP 物理地址定位 window region；
- *   3. 只映射该 region 的 RSDP 页，校验 v1 checksum 后 unmap。
- * 本切片不启动 uACPI，也不把 window 当作 device authority。
+ *   2. 把 window region 预映射为 root 的只读 VA 视图；
+ *   3. 建立 uACPI heap，执行 initialize + namespace_load。
+ * 本切片不产生 PCI/IO/IRQ effect，也不把 window 当作 device authority。
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -12,31 +12,17 @@
 #include <zero/experimental/execution.h>
 #include <zero/experimental/construction.h>
 #include <zero/experimental/firmware_window.h>
+#ifdef ONES_UACPI
+#include <uacpi/namespace.h>
+#include <uacpi/uacpi.h>
 
-#define PROBE_VA UINT64_C(0x70000000)
+#include "uacpi_osl.h"
+#endif
 
 static __attribute__((noreturn)) void success_exit(void)
 {
     (void)zero_syscall6(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
-}
-
-static int bytes_equal(const unsigned char *a, const char *b, size_t length)
-{
-    for (size_t i = 0; i < length; i++)
-        if (a[i] != (unsigned char)b[i])
-            return 0;
-    return 1;
-}
-
-static int rsdp_v1_valid(const unsigned char *page)
-{
-    if (!bytes_equal(page, "RSD PTR ", 8))
-        return 0;
-    unsigned sum = 0;
-    for (size_t i = 0; i < 20; i++)
-        sum += page[i];
-    return (sum & 0xffU) == 0;
 }
 
 __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
@@ -55,34 +41,30 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             || !fw->handle || !fw->region_count || !fw->rsdp_physical)
         process_exit(3);
 
-    for (uint32_t region_index = 0; region_index < fw->region_count; region_index++) {
-        zero_experimental_firmware_window_region_record_t record;
-        if (zero_experimental_firmware_window_describe(fw->handle, region_index,
-                &record) != (int64_t)sizeof(record))
-            process_exit(4);
-        if (record.size != sizeof(record) || !record.bytes)
-            process_exit(4);
-        uint64_t end;
-        if (__builtin_add_overflow(record.physical_start, record.bytes, &end))
-            process_exit(4);
-        if (fw->rsdp_physical < record.physical_start || fw->rsdp_physical >= end)
-            continue;
-        uint64_t offset = fw->rsdp_physical - record.physical_start;
-        offset &= ~(UINT64_C(4096) - 1);
-        if (offset >= record.bytes)
-            process_exit(4);
-        int64_t map_result = zero_experimental_firmware_window_map(fw->handle,
-            region_index, offset, UINT64_C(4096), PROBE_VA);
-        if (map_result != 0)
-            process_exit(100 + (uint64_t)(-map_result));
-        int found = rsdp_v1_valid((const unsigned char *)PROBE_VA);
-        int64_t unmap_result = zero_experimental_firmware_window_unmap(fw->handle,
-            PROBE_VA, UINT64_C(4096));
-        if (unmap_result != 0)
-            process_exit(200 + (uint64_t)(-unmap_result));
-        if (found)
-            success_exit();
-        process_exit(6);
-    }
-    process_exit(5);
+#ifdef ONES_UACPI
+    if (ones_firmware_window_configure(fw->handle, fw->region_count,
+            fw->rsdp_physical) != 0)
+        process_exit(7);
+    if (ones_uacpi_heap_init() != 0)
+        process_exit(8);
+
+    uacpi_status status = uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE
+        | UACPI_FLAG_BAD_CSUM_FATAL | UACPI_FLAG_BAD_TBL_SIGNATURE_FATAL
+        | UACPI_FLAG_PROACTIVE_TBL_CSUM);
+    if (status != UACPI_STATUS_OK)
+        process_exit(20 + (uint64_t)status);
+    status = uacpi_namespace_load();
+    if (status != UACPI_STATUS_OK)
+        process_exit(status == UACPI_STATUS_DENIED
+            ? 60 + (uint64_t)ones_uacpi_denied_reason()
+            : 40 + (uint64_t)status);
+    uacpi_namespace_node *root = uacpi_namespace_root();
+    uacpi_namespace_node *system_bus = NULL;
+    if (!root
+            || uacpi_namespace_node_find(root, "\\_SB", &system_bus)
+                != UACPI_STATUS_OK
+            || !system_bus)
+        process_exit(80);
+#endif
+    success_exit();
 }
