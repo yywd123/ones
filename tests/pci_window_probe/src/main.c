@@ -99,6 +99,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
 
     unsigned functions = 0;
     int bochs_vga = 0;
+    uint8_t vga_bus = 0, vga_device = 0, vga_function = 0;
+    uint8_t vga_revision = 0, vga_class = 0, vga_subclass = 0, vga_prog_if = 0;
+    uint16_t vga_vendor = 0, vga_device_id = 0;
     for (uint32_t dev = 0; dev < 32; dev++) {
         uint32_t id = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, dev, 0);
         uint16_t vendor = (uint16_t)(id & 0xffff);
@@ -106,11 +109,21 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         if (vendor == 0xffff)
             continue;
         functions++;
-        uint32_t class_code = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, dev,
-            0x08) >> 8;
+        uint32_t class_rev = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, dev,
+            0x08);
         if (vendor == 0x1234 && device == 0x1111
-                && class_code == 0x030000)
+                && (class_rev >> 24) == 0x03) {
             bochs_vga = 1;
+            vga_bus = 0;
+            vga_device = (uint8_t)dev;
+            vga_function = 0;
+            vga_vendor = vendor;
+            vga_device_id = device;
+            vga_revision = (uint8_t)(class_rev & 0xff);
+            vga_prog_if = (uint8_t)((class_rev >> 8) & 0xff);
+            vga_subclass = (uint8_t)((class_rev >> 16) & 0xff);
+            vga_class = (uint8_t)(class_rev >> 24);
+        }
     }
     if (functions == 0)
         fail(128);
@@ -139,6 +152,28 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         fail(127);
     if (invoke(SYSCALL_CAP_CLOSE, window2, 0, 0, 0, 0, 0) != 0)
         fail(117);
+
+    zero_experimental_device_publish_request_t publish = {0};
+    publish.size = sizeof(publish);
+    publish.epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH;
+    publish.flags = ZERO_EXPERIMENTAL_DEVICE_FLAG_PRESENT;
+    publish.class_identity.low = ((uint32_t)vga_class << 16)
+        | ((uint32_t)vga_subclass << 8) | vga_prog_if;
+    publish.class_identity.high = 1;
+    publish.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_PCI_FUNCTION;
+    publish.locator.segment = 0;
+    publish.locator.bus = vga_bus;
+    publish.locator.device = vga_device;
+    publish.locator.function = vga_function;
+    publish.locator.vendor_id = vga_vendor;
+    publish.locator.device_id = vga_device_id;
+    publish.locator.revision = vga_revision;
+    publish.locator.class_code = vga_class;
+    publish.locator.subclass = vga_subclass;
+    publish.locator.prog_if = vga_prog_if;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, (uint64_t)catalog,
+            (uintptr_t)&publish, 0, 0, 0, 0) != 0)
+        fail(130);
 
     /* catalog authority 关闭后，window 必须被吊销，不能再 MAP。 */
     uint64_t window3 = 0;

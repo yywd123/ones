@@ -428,4 +428,4 @@ uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保�
 `out/smoke-pciwin/`。该证据覆盖 4K/2M MAP/UNMAP、misaligned `-EINVAL`、重复 VA `-EEXIST`、
 close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 2 MiB 块冲突后的整体回滚，以及 bus0 枚举找到 Bochs VGA
-`1234:1111/0x030000`。
+`1234:1111/0x030000` 并通过 Kernel config 复核 PUBLISH。
