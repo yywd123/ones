@@ -431,3 +431,21 @@ close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 `1234:1111/0x030000` 并通过 Kernel config 复核 PUBLISH；错误 vendor 的 update
 被拒绝，正确记录可从 catalog scan 取得；BAR 长度由 Kernel 的
 `pci_function_query_bar_info` 生成，sizing 失败按 0，caller 不提供 resource。
+
+`pci-window-probe` 继续扩展到 PCI MMIO claim 与 framebuffer：
+
+- root 从 catalog scan 取得 Bochs VGA view，按 view 里的每个 MMIO aperture
+  构造 profile，propose/commit 后 receipt 到 COMMITTED；
+- Kernel 侧 `DEVICE_CLAIM_BACKEND_PCI_MMIO` 为每个 aperture 独立建立
+  physical lease；窗口内 aperture 先拆 bootstrap direct-map alias 再登记
+  `DIRECT_MAP_QUARANTINED` publication；
+- child 用安装到它表里的 MMIO cap 映射 LFB，从 BAR2 的 Bochs dispi 寄存器
+  读出真实 `1280x800x32`，按 pitch/bpp 填满整屏渐变，显式 UNMAP 后退出；
+- `scaffold` QMP `screendump`（`ZERO_QEMU_SCREENDUMP`）在 root 终止事实
+  到达后截帧，像素采样确认全屏无未填充区域。
+
+结果：runner exit 0，`main_source=thread-exit`。证据在 `out/smoke-vga25/`
+（`frame.ppm`/`frame.png`）。
+
+历史红证人：在 Kernel 补上 MMIO publication 之前，`CLAIM_COMMIT` 返回
+`-ENOENT`（状态 `0x5002`）；该断言一度固定在 probe 里，接上后改回成功路径。

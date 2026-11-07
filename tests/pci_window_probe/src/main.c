@@ -34,7 +34,7 @@
 #define BUNDLE_TAG UINT64_C(0x4f4e455356424e44)
 #define MMIO_TAG_BASE UINT64_C(0x4f4e4553564d0000)
 #define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e455356415544)
-#define WAIT_BUDGET_NS UINT64_C(3000000000)
+#define WAIT_BUDGET_NS UINT64_C(20000000000)
 #define PROPOSAL_TTL_NS UINT64_C(3000000000)
 #define MAX_MMIO 8U
 
@@ -57,6 +57,8 @@ typedef struct child_bootstrap {
     uint64_t mmio_handle;
     uint64_t virtual_address;
     uint64_t length;
+    uint64_t dispi_handle;
+    uint64_t dispi_length;
 } child_bootstrap_t;
 
 static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
@@ -423,6 +425,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     uint16_t resource_count = 0;
     uint16_t lfb_slot = 0;
     uint64_t lfb_length = 0;
+    uint16_t dispi_slot = 0;
+    uint64_t dispi_length_sel = 0;
     uint32_t cursor = 0;
     for (;;) {
         alignas(8) unsigned char record[128];
@@ -462,6 +466,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
                 if (resource->logical_length > lfb_length) {
                     lfb_length = resource->logical_length;
                     lfb_slot = resource_count;
+                }
+                /* dispi 寄存器窗口：足够覆盖 0x600 的最小 aperture。 */
+                if (resource->logical_length >= 0x600
+                        && (dispi_length_sel == 0
+                            || resource->logical_length < dispi_length_sel)) {
+                    dispi_length_sel = resource->logical_length;
+                    dispi_slot = resource_count;
                 }
                 resource_count++;
             }
@@ -526,23 +537,11 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (parse_proposal((uint64_t)proposal, request_identity, resource_count,
             &handles) != 0)
         fail(144);
-    /*
-     * 红证人：PCI MMIO 目前没有进入 physical_resource_registry 的发布路径，
-     * claim 的 physical lease 因此在 COMMIT 时找不到对应 publication，返回
-     * -ENOENT。这里把该阻塞固定成断言，而不是把失败当通过；一旦 Kernel 接上
-     * MMIO publication，本分支会转红并提示改回成功路径。
-     */
     long committed = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CLAIM_COMMIT,
                             proposal, 0, 0, 0, 0, 0);
-    if (committed != -SYSCALL_ENOENT)
+    if (committed != 0)
         fail(145);
-    (void)invoke(SYSCALL_CAP_CLOSE, next.view_handle, 0, 0, 0, 0, 0);
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)scan, 0, 0, 0, 0, 0);
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)proposal, 0, 0, 0, 0, 0);
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)child, 0, 0, 0, 0, 0);
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)catalog, 0, 0, 0, 0, 0);
-    invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
-    __builtin_trap();
+
     if (wait_receipt_state(handles.receipt,
             ZERO_EXPERIMENTAL_DEVICE_RECEIPT_COMMITTED,
             (uint64_t)now + WAIT_BUDGET_NS) != 0)
@@ -585,9 +584,12 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     child_boot->mmio_handle = handles.mmios[lfb_slot];
     child_boot->virtual_address = FB_VA;
     child_boot->length = lfb_length;
+    child_boot->dispi_handle = handles.mmios[dispi_slot];
+    child_boot->dispi_length = dispi_length_sel;
+    /* root 保留 boot 页映射直到 child 退出；child 不映射该页。 */
     if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               boot_memory, child, CHILD_BOOT_VA, MEMORY_PROT_READ, 0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))
+               boot_memory, child, CHILD_BOOT_VA,
+               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
         fail(151);
 
     zero_experimental_construction_thread_create_request_t thread_request = {

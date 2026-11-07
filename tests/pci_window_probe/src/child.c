@@ -9,12 +9,16 @@
 #include <zero/experimental/memory_object.h>
 
 #define CHILD_BOOT_MAGIC UINT64_C(0x4f4e455356474131) /* "ONESVGA1" */
+#define DISPI_VA UINT64_C(0x70000000)
 
 typedef struct child_bootstrap {
     uint64_t magic;
     uint64_t mmio_handle;
     uint64_t virtual_address;
     uint64_t length;
+    /* 第二个 MMIO aperture：Bochs dispi 寄存器，用于读取当前显示模式。 */
+    uint64_t dispi_handle;
+    uint64_t dispi_length;
 } child_bootstrap_t;
 
 static long invoke6(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
@@ -56,18 +60,78 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused) {
                            boot->mmio_handle, (uint64_t)&request, 0, 0, 0, 0);
     if (mapping <= 0) goto finish;
     /*
-     * 不依赖具体显示模式：整段 LFB 填成沿内存线性变化的彩虹，任何 pitch
-     * 下都会出现连续彩色条带。1024x768x32 只是常见 QEMU GOP 模式。
+     * 显示模式不从假设来：Bochs dispi 寄存器在 BAR2 的 0x500 起始处，
+     * index 1/2/3 分别是 xres/yres/bpp。读不到就 fail，不猜。
      */
-    volatile uint32_t *fb = (volatile uint32_t *)boot->virtual_address;
-    uint64_t pixels = boot->length / 4;
-    for (uint64_t i = 0; i < pixels; i++) {
-        uint32_t x = (uint32_t)(i % 1024);
-        uint32_t y = (uint32_t)((i / 1024) % 768);
-        uint32_t r = (x * 255u) / 1023u;
-        uint32_t g = (y * 255u) / 767u;
-        uint32_t b = (((x >> 5) + (y >> 5)) & 1u) ? 224u : 64u;
-        fb[i] = (r << 16) | (g << 8) | b;
+    uint32_t xres = 0, yres = 0, bpp = 0;
+    if (boot->dispi_handle && boot->dispi_length >= 0x600) {
+        zero_experimental_device_mmio_map_request_t dispi = {0};
+        dispi.size = sizeof(dispi);
+        dispi.epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH;
+        /* MAP 长度必须是页粒度；dispi 寄存器在 0x500，一页足够。 */
+        dispi.length = ZERO_PAGE_SIZE;
+        dispi.target_virtual_address = DISPI_VA;
+        dispi.request_identity.low = UINT64_C(0x4f4e455356474134);
+        dispi.request_identity.high = UINT64_C(0x1122334455667789);
+        dispi.protections = ZERO_EXPERIMENTAL_DEVICE_MMIO_PROT_READ;
+        dispi.mapping_flags = ZERO_EXPERIMENTAL_DEVICE_MMIO_MAP_FIXED_NOREPLACE;
+        long dispi_mapping = invoke6(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_MMIO_MAP,
+                                     boot->dispi_handle, (uint64_t)&dispi,
+                                     0, 0, 0, 0);
+        if (dispi_mapping <= 0) {
+            status = 44;
+            goto finish;
+        }
+        volatile uint16_t *dispi_regs =
+            (volatile uint16_t *)(DISPI_VA + 0x500);
+        xres = dispi_regs[1];
+        yres = dispi_regs[2];
+        bpp = dispi_regs[3];
+        (void)invoke6(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_MMIO_UNMAP,
+                      dispi_mapping, 0, 0, 0, 0, 0);
+        if (xres == 0 || yres == 0 || (bpp != 16 && bpp != 32)) {
+            status = 45;
+            goto finish;
+        }
+    } else {
+        status = 46;
+        goto finish;
+    }
+    uint64_t pitch = (uint64_t)xres * (bpp / 8);
+    uint64_t pixels = (uint64_t)yres * xres;
+    if (pitch * yres > boot->length) {
+        status = 47;
+        goto finish;
+    }
+    if (bpp == 32) {
+        volatile uint32_t *fb = (volatile uint32_t *)boot->virtual_address;
+        for (uint32_t y = 0; y < yres; y++) {
+            uint32_t row = (uint32_t)(pitch / 4) * y;
+            for (uint32_t x = 0; x < xres; x++) {
+                uint32_t r = (x * 255u) / (xres ? xres - 1 : 1);
+                uint32_t g = (y * 255u) / (yres ? yres - 1 : 1);
+                uint32_t b = (((x >> 5) + (y >> 5)) & 1u) ? 224u : 64u;
+                fb[row + x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    } else {
+        volatile uint16_t *fb = (volatile uint16_t *)boot->virtual_address;
+        for (uint32_t y = 0; y < yres; y++) {
+            uint32_t row = (uint32_t)(pitch / 2) * y;
+            for (uint32_t x = 0; x < xres; x++) {
+                uint32_t r = ((x * 31u) / (xres ? xres - 1 : 1)) << 11;
+                uint32_t g = ((y * 63u) / (yres ? yres - 1 : 1)) << 5;
+                uint32_t b = (((x >> 5) + (y >> 5)) & 1u) ? 31u : 4u;
+                fb[row + x] = (uint16_t)(r | g | b);
+            }
+        }
+    }
+    (void)pixels;
+    /* 显式拆除映射，避免 child 退出路径等待仍在的 MMIO 映射。 */
+    if (invoke6(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_MMIO_UNMAP, mapping,
+                0, 0, 0, 0, 0) != 0) {
+        status = 42;
+        goto finish;
     }
     status = 0;
 finish:
