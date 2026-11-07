@@ -369,3 +369,27 @@ FWTB key/payload 和 `bootstrap_open` 的 `out_fwtb` 参数已删除；ones 重�
 
 结果：runner exit 0，`main_source=thread-exit`。退出码已在程序内区分 bootstrap/window/uACPI/未找到/
 _UID/_CRS/范围错误；该证据不是设备发布或 PIO/IRQ authority。证据在 `out/smoke-fwprobe/`。
+
+### 2026-11-07 publish probe：公开 PUBLISH 首次路径
+
+新增 `tests/publish_probe`（`tools/build.py --program publish-probe`）：
+
+- 用公开 `CATALOG_OPEN` 取得带 `PUBLISH=bit4` 的 catalog cap；
+- 构造 `zero_experimental_device_publish_request_t`，发布一个不在 Kernel 静态
+  COM2 profile 中的 `LEGACY_IO 0x3f8/8` 测试 locator；
+- 首次发布返回 0，重复同 locator 返回 `-EEXIST`；
+- 不 claim、不触碰硬件，不证明 COM2 动态目录迁移或发布后 claim。
+
+复跑：
+
+    python3 tools/export_abi.py --zero ../zero --consumer device --output out/abi-device
+    python3 tools/build.py --abi out/abi-device \
+        --packer ../zero/scripts/pack-root-bundle.py \
+        --program publish-probe --output out/build-publish-probe
+    python3 tools/smoke.py --zero ../zero \
+        --kernel ../zero/output/scaffold-results/debug/<production-run>/build-inputs \
+        --firmware /usr/share/ovmf/OVMF.fd \
+        --build out/build-publish-probe --output out/smoke-publish-probe
+
+结果：GCC/TCG/SMP1 runner exit 0，`main_source=thread-exit`。证据在
+`out/smoke-publish-probe/`。
