@@ -80,6 +80,9 @@ def main():
         sources[2] = ROOT / "tests/publish_probe/src/main.c"
     elif args.program == "pci-window-probe":
         sources[2] = ROOT / "tests/pci_window_probe/src/main.c"
+        child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
+            ROOT / "tests/process_probe/src/child.ld",
+            ROOT / "tests/process_probe/src/start.S"]
     elif args.program not in ("initial", "uacpi"):
         sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
