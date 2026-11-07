@@ -57,8 +57,10 @@ def main():
         flags += ["-DONES_BAD_EXPECTATION=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S",
         ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
-    if args.program in ("uacpi", "firmware-probe"):
+    if args.program in ("uacpi", "firmware-probe", "device-claim"):
         sources.append(ROOT / "runtime/src/uacpi_osl.c")
+        if args.program in ("firmware-probe", "device-claim"):
+            sources.append(ROOT / "runtime/src/firmware_discovery.c")
         sources.extend(UACPI_SOURCES)
         flags += ["-I" + str(UACPI_ROOT / "include"),
                   "-I" + str(ROOT / "runtime/src"),
@@ -116,7 +118,7 @@ def main():
     linker = ROOT / "init/src/x86_64/init.ld"
     elf, bundle = output / "init.elf", output / "root.bnd"
     link_flags = ["-nostdlib", "-z", "noexecstack", "-T", str(linker), "-o", str(elf)]
-    if args.program in ("uacpi", "firmware-probe"):
+    if args.program in ("uacpi", "firmware-probe", "device-claim"):
         link_flags.append("--gc-sections")
     commands += [["ld", *link_flags, *map(str, objects)],
                  [sys.executable, str(packer), str(elf), str(bundle)]]

@@ -408,6 +408,8 @@ Kernel 删除 `main.c` 的静态 COM2 发布后，ones root 在 `device_claim_pr
         main_source=thread-exit
         receipt/com2.log = "G"
 
-该证据证明 PUBLISH -> claim -> 0x2f8 effect；PUBLISH 的 COM2 候选目前仍是 probe 内的
-显式 bootstrap 数据，不是 uACPI discovery 与 publish 的同一条链。`firmware-probe`
-仍单独证明 uACPI 能发现 COM2；合并两者是下一步。
+该证据证明 PUBLISH -> claim -> 0x2f8 effect。随后 `device_claim_probe` 改为调用
+`ones_firmware_discover_com2()`：先从 FWMW/window 建立 uACPI、查找 PNP0501/UID2、
+读取 _CRS，再把发现到的 IO/IRQ 填入 PUBLISH request；QEMU 已跑通
+uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保留为
+只读发现窄证人。

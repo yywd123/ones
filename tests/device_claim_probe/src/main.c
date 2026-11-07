@@ -11,6 +11,7 @@
 #include <zero/experimental/memory_object.h>
 #include <zero/experimental/wait.h>
 #include "child_image.h"
+#include "firmware_discovery.h"
 
 #define COM2_BASE UINT64_C(0x2f8)
 #define COM2_LENGTH UINT64_C(8)
@@ -343,7 +344,8 @@ static int wait_receipt_state(uint64_t receipt, uint32_t expected,
     }
 }
 
-static void publish_com2(uint64_t catalog) {
+static void publish_com2(uint64_t catalog, uint64_t io_base,
+        uint64_t io_length, uint64_t irq) {
     zero_experimental_device_publish_request_t request;
     __builtin_memset(&request, 0, sizeof(request));
     request.size = sizeof(request);
@@ -355,8 +357,8 @@ static void publish_com2(uint64_t catalog) {
     request.class_identity.high
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
     request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
-    request.locator.legacy_base = COM2_BASE;
-    request.locator.legacy_length = COM2_LENGTH;
+    request.locator.legacy_base = io_base;
+    request.locator.legacy_length = io_length;
     request.property_count = 1;
     request.properties[0].namespace_id
         = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;
@@ -366,14 +368,14 @@ static void publish_com2(uint64_t catalog) {
         = ZERO_EXPERIMENTAL_DEVICE_PLATFORM_INSTANCE_COM2;
     request.resource_count = 2;
     request.resources[0].key = 11;
-    request.resources[0].length = COM2_LENGTH;
+    request.resources[0].length = io_length;
     request.resources[0].operation_rights
         = ZERO_EXPERIMENTAL_DEVICE_PIO_RIGHT_MASK;
     request.resources[0].minimum_granularity = 1;
     request.resources[0].policy0 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
     request.resources[0].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_PIO;
-    request.resources[0].detail0 = COM2_BASE;
-    request.resources[0].detail1 = COM2_LENGTH;
+    request.resources[0].detail0 = io_base;
+    request.resources[0].detail1 = io_length;
     request.resources[0].detail2 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
     request.resources[1].key = 12;
     request.resources[1].length = 1;
@@ -384,12 +386,13 @@ static void publish_com2(uint64_t catalog) {
         = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLICY_LEVEL_SERVICE;
     request.resources[1].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_IRQ;
     request.resources[1].detail0 = ZERO_EXPERIMENTAL_DEVICE_IRQ_ROUTE_GSI;
-    request.resources[1].detail1 = 3;
+    request.resources[1].detail1 = irq;
     request.resources[1].detail2 = ZERO_EXPERIMENTAL_DEVICE_IRQ_TRIGGER_LEVEL;
     request.resources[1].detail3 = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLARITY_HIGH;
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, catalog,
-               (uint64_t)&request, 0, 0, 0, 0) != 0)
-        fail(130, 0);
+    long publish = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, catalog,
+                          (uint64_t)&request, 0, 0, 0, 0);
+    if (publish != 0)
+        fail(140 + (uint64_t)(-publish), 0);
 }
 
 __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
@@ -400,10 +403,25 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             || !facts.root_resource_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101, 0);
 
+    const zero_experimental_construction_bootstrap_firmware_window_payload_t *fw =
+        zero_experimental_construction_bootstrap_find((const void *)bootstrap,
+            ZERO_EXPERIMENTAL_CONSTRUCTION_BOOTSTRAP_ATTACHMENT_FWMW, NULL);
+    if (!fw || (fw->flags & ZERO_EXPERIMENTAL_CONSTRUCTION_BOOTSTRAP_FLAG_ABSENT)
+            || !fw->handle || !fw->region_count || !fw->rsdp_physical)
+        fail(128, 0);
+    ones_com2_discovery_t discovered;
+    if (ones_firmware_discover_com2(fw->handle, fw->region_count,
+            fw->rsdp_physical, &discovered) != 0)
+        fail(129, 0);
+    if (discovered.io_base != COM2_BASE
+            || discovered.io_length != COM2_LENGTH || discovered.irq != 3)
+        fail(131, 0);
+
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
                           0, 0, 0, 0, 0, 0);
     if (catalog < 0) fail(102, 0);
-    publish_com2((uint64_t)catalog);
+    publish_com2((uint64_t)catalog, discovered.io_base, discovered.io_length,
+                 discovered.irq);
     long scan = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_SCAN,
                        catalog, 0, 0, 0, 0, 0);
     if (scan < 0) fail(103, 0);
