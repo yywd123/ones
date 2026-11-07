@@ -344,5 +344,11 @@ Zero 删除 ACPI snapshot builder 和 FWTB 生产路径后，用同一 ones `uac
 production smoke：runner exit 0，`main_source=thread-exit`，uACPI initialize/namespace_load
 仍返回 0。证据在 `out/smoke-uacpi-nosnap/`。
 
-边界：FWTB attachment 仍作为 `ABSENT` 的 epoch 3 兼容 key 存在于 Kernel parser；ones root
-不读取它。删除 key/payload 本身属于下一步 ABI 变更。
+边界：T-FW-5b 已删除 FWTB key/payload 和 `out_fwtb` 参数，construction epoch 4；
+用新 ABI snapshot 重建的 ones `uacpi` bundle 再次 smoke 通过（thread-exit）。
+
+### 2026-11-07 T-FW-5b：construction epoch 4
+
+FWTB key/payload 和 `bootstrap_open` 的 `out_fwtb` 参数已删除；ones 重新导出 ABI snapshot、
+重建 `uacpi` bundle 后，production smoke 仍为 runner exit 0 / `main_source=thread-exit`。
+证据在 `out/smoke-uacpi-epoch4/`。

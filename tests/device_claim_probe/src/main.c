@@ -343,14 +343,12 @@ static int wait_receipt_state(uint64_t receipt, uint32_t expected,
     }
 }
 
-__attribute__((noreturn)) void ones_init(
-        const zero_experimental_construction_production_bootstrap_t *boot,
-        uint64_t bytes) {
-    if (!boot || bytes != sizeof(*boot)
-        || boot->magic != ZERO_EXPERIMENTAL_CONSTRUCTION_PRODUCTION_BOOTSTRAP_MAGIC
-        || boot->version != ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH
-        || boot->size != sizeof(*boot) || !boot->root_resource_domain
-        || boot->page_size != ZERO_PAGE_SIZE)
+__attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
+    zero_experimental_construction_bootstrap_facts_t facts;
+    if (!bootstrap
+            || zero_experimental_construction_bootstrap_open(
+                (const void *)bootstrap, (size_t)bytes, &facts) != 0
+            || !facts.root_resource_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101, 0);
 
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
@@ -400,7 +398,7 @@ __attribute__((noreturn)) void ones_init(
     zero_experimental_construction_process_create_descriptor_t create = {
         .size = sizeof(create),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .resource_domain = boot->root_resource_domain,
+        .resource_domain = facts.root_resource_domain,
         .rights = process_rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         .audit_cookie = CHILD_AUDIT_COOKIE,

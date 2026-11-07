@@ -33,17 +33,17 @@ static __attribute__((noreturn)) void fail(unsigned status, long process) {
     __builtin_trap();
 }
 
-__attribute__((noreturn)) void ones_init(
-    const zero_experimental_construction_production_bootstrap_t *boot, uint64_t bytes) {
-    if (!boot || bytes != sizeof(*boot)
-        || boot->magic != ZERO_EXPERIMENTAL_CONSTRUCTION_PRODUCTION_BOOTSTRAP_MAGIC
-        || boot->version != ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH
-        || boot->size != sizeof(*boot) || !boot->root_resource_domain
-        || boot->page_size != ZERO_PAGE_SIZE) fail(101, 0);
+__attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
+    zero_experimental_construction_bootstrap_facts_t facts;
+    if (!bootstrap
+            || zero_experimental_construction_bootstrap_open(
+                (const void *)bootstrap, (size_t)bytes, &facts) != 0
+            || !facts.root_resource_domain || facts.page_size != ZERO_PAGE_SIZE)
+        fail(101, 0);
     for (unsigned trial = 0; trial < 2; ++trial) {
         zero_experimental_construction_process_create_descriptor_t create = {
             .size = sizeof(create), .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-            .resource_domain = boot->root_resource_domain,
+            .resource_domain = facts.root_resource_domain,
             .rights = ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_CREATE_THREAD
                 | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_MAP_MEMORY
 #ifdef ONES_IPC_PROBE
@@ -67,7 +67,7 @@ __attribute__((noreturn)) void ones_init(
             .rights = ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND | ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_RECEIVE
                 | ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SHUTDOWN | CAP_RIGHT_DUPLICATE | CAP_RIGHT_CLOSE,
             .capability_flags = CAP_ENTRY_DELEGATABLE,
-            .resource_domain = boot->root_resource_domain, .lifetime_owner_process = 0,
+            .resource_domain = facts.root_resource_domain, .lifetime_owner_process = 0,
         };
 #ifdef ONES_PEER_DEATH
         endpoint_create.rights |= ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_INSPECT;

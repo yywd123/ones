@@ -31,7 +31,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (!bootstrap
             || bytes < sizeof(zero_experimental_construction_bootstrap_attachment_list_t)
             || zero_experimental_construction_bootstrap_open((const void *)bootstrap,
-                (size_t)bytes, &facts, NULL) != 0)
+                (size_t)bytes, &facts) != 0)
         process_exit(2);
 
     const zero_experimental_construction_bootstrap_firmware_window_payload_t *fw =
