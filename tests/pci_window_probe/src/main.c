@@ -58,9 +58,15 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             || descriptor.window_index != 0 || descriptor.reserved != 0)
         fail(105);
 
+    if (zero_experimental_pci_window_map(window, 1, ZERO_PAGE_SIZE,
+            PCI_ECAM_VA) != -SYSCALL_EINVAL)
+        fail(111);
     if (zero_experimental_pci_window_map(window, 0, PCI_ECAM_MAP_BYTES,
             PCI_ECAM_VA) != 0)
         fail(108);
+    if (zero_experimental_pci_window_map(window, 0, PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_VA) != -SYSCALL_EEXIST)
+        fail(112);
     uint16_t vendor = *(volatile uint16_t *)PCI_ECAM_VA;
     if (vendor == 0xffff)
         fail(109);
