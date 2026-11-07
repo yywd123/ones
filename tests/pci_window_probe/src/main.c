@@ -12,6 +12,7 @@
 #include <zero/experimental/pci_window.h>
 
 #define PCI_ECAM_VA UINT64_C(0x5000000)
+#define PCI_ECAM_MAP_BYTES UINT64_C(0x200000)
 
 static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
                    uint64_t d, uint64_t e, uint64_t f) {
@@ -57,14 +58,14 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             || descriptor.window_index != 0 || descriptor.reserved != 0)
         fail(105);
 
-    if (zero_experimental_pci_window_map(window, 0, ZERO_PAGE_SIZE,
+    if (zero_experimental_pci_window_map(window, 0, PCI_ECAM_MAP_BYTES,
             PCI_ECAM_VA) != 0)
         fail(108);
     uint16_t vendor = *(volatile uint16_t *)PCI_ECAM_VA;
     if (vendor == 0xffff)
         fail(109);
     if (zero_experimental_pci_window_unmap(window, PCI_ECAM_VA,
-            ZERO_PAGE_SIZE) != 0)
+            PCI_ECAM_MAP_BYTES) != 0)
         fail(110);
 
     if (invoke(SYSCALL_CAP_CLOSE, window, 0, 0, 0, 0, 0) != 0)
