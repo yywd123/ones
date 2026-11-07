@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--bad-rights", action="store_true")
     parser.add_argument("--peer-death", action="store_true")
@@ -78,6 +78,8 @@ def main():
         sources[2] = ROOT / "tests/firmware_probe/src/main.c"
     elif args.program == "publish-probe":
         sources[2] = ROOT / "tests/publish_probe/src/main.c"
+    elif args.program == "pci-window-probe":
+        sources[2] = ROOT / "tests/pci_window_probe/src/main.c"
     elif args.program not in ("initial", "uacpi"):
         sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",

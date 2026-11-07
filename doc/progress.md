@@ -413,3 +413,15 @@ Kernel 删除 `main.c` 的静态 COM2 发布后，ones root 在 `device_claim_pr
 读取 _CRS，再把发现到的 IO/IRQ 填入 PUBLISH request；QEMU 已跑通
 uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保留为
 只读发现窄证人。
+
+### 2026-11-07 PCI window OPEN/DESCRIBE probe
+
+新增 `tests/pci_window_probe`（`tools/build.py --program pci-window-probe`）：
+
+- root 通过公开 `CATALOG_OPEN` 取得带 `DESCRIBE_HARDWARE` 的 catalog cap；
+- `ZERO_EXPERIMENTAL_PCI_WINDOW_SYSCALL_OPEN` 打开当前启动 MCFG index 0；
+- `DESCRIBE` 校验 segment/start_bus/end_bus/length/window_index，未读取 physical base；
+- 不映射 ECAM、不发布 PCI device、不 claim。
+
+结果：production EFI/QEMU runner exit 0，`main_source=thread-exit`。证据在
+`out/smoke-pciwin/`。该证据只覆盖 OPEN/DESCRIBE；MAP/UNMAP 尚未实现。
