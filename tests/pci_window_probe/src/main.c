@@ -130,6 +130,23 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (!bochs_vga)
         fail(129);
 
+    /* 只读取 BAR 事实；当前没有 BAR 长度 authority，不发布 MMIO resource。 */
+    uint32_t bar0 = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, vga_device, 0x10);
+    uint32_t bar1 = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, vga_device, 0x14);
+    if (bar0 == 0 || bar0 == 0xffffffff || (bar0 & 1))
+        fail(131);
+    uint32_t bar_type = (bar0 >> 1) & 3;
+    uint64_t bar_base = bar0 & ~UINT64_C(0xf);
+    if (bar_type == 2) {
+        if (bar1 == 0 || bar1 == 0xffffffff)
+            fail(132);
+        bar_base |= (uint64_t)bar1 << 32;
+    } else if (bar_type == 3) {
+        fail(133);
+    }
+    if (bar_base == 0 || (bar_base & (ZERO_PAGE_SIZE - 1)))
+        fail(134);
+
     if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_FULL_VA,
             descriptor.length) != 0)
         fail(122);
