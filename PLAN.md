@@ -45,7 +45,7 @@
 
 不做清单：FACS不复制成假共享状态；不提供Kernel `memory_object_dup()`；不把原始physical address映射成userspace authority；不为了兼容uACPI而修改RO snapshot里的地址或checksum；不实现完整AML policy、OpRegion、GPE、Notify、SCI重arm或自动重启。
 
-下一步依赖核查：公开`zero/experimental/memory_object.h`已有CREATE/MAP/UNMAP/PROTECT/SEAL，Kernel分派在`src/kernel/syscall/syscall.c`，ones process probe已消费CREATE；不需要新dup接口。真实firmware输入已由Zero construction epoch 3 的`FWMW` attachment交付window handle/region count/RSDP physical；ones root 已在QEMU中校验RSDP（T-FW-4a），并完成uACPI initialize/namespace_load（T-FW-4b，`\_SB` 可定位）。`FWTB` snapshot仅保留为Kernel过渡事实，不是当前root输入。
+下一步依赖核查：公开`zero/experimental/memory_object.h`已有CREATE/MAP/UNMAP/PROTECT/SEAL，Kernel分派在`src/kernel/syscall/syscall.c`，ones process probe已消费CREATE；不需要新dup接口。真实firmware输入已由Zero construction epoch 3 的`FWMW` attachment交付window handle/region count/RSDP physical；ones root 已在QEMU中校验RSDP（T-FW-4a），并完成uACPI initialize/namespace_load（T-FW-4b，`\_SB` 可定位）。`FWTB` 已无Kernel生产者，仅保留`ABSENT`兼容key；ones root不读取它。
 
 建议下一确认点是A1真实输入的窄候选：Kernel-owned复制与验证完成后，交付RO snapshot及orig_base目录，userspace继续自行创建writable object并复制内容。只设计最小闭包的交付owner、发布时间、预算、失败与存活条件；不借此批准最终ABI、FACS或broker。把host fixture装进bundle可独立验证guest copy，但只能证明合成输入，不关闭真实snapshot交付缺口。此处记录依赖，不新增Kernel实现授权；`ONS-007-A-MCFG`及现有暂停项保持原状态。
 

@@ -337,3 +337,12 @@ XSDT/RSDT/FADT/DSDT 解析、OSL alloc/mutex、OpRegion/SCI/GPE 均未接入。`
 结果：runner exit 0，`main_source=thread-exit`；证据在 `out/smoke-uacpi/`。
 边界：没有验证 `_INI`、设备枚举、OpRegion/PIO/PCI 实际访问、SCI/GPE、驱动或
 FACS；`namespace_load` 成功不等于设备已发布。T-FW-4a 的 RSDP 只读证据仍保留。
+
+### 2026-11-07 T-FW-5a：root 不再依赖 snapshot
+
+Zero 删除 ACPI snapshot builder 和 FWTB 生产路径后，用同一 ones `uacpi` bundle 重新跑
+production smoke：runner exit 0，`main_source=thread-exit`，uACPI initialize/namespace_load
+仍返回 0。证据在 `out/smoke-uacpi-nosnap/`。
+
+边界：FWTB attachment 仍作为 `ABSENT` 的 epoch 3 兼容 key 存在于 Kernel parser；ones root
+不读取它。删除 key/payload 本身属于下一步 ABI 变更。
