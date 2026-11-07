@@ -421,7 +421,8 @@ uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保�
 - root 通过公开 `CATALOG_OPEN` 取得带 `DESCRIBE_HARDWARE` 的 catalog cap；
 - `ZERO_EXPERIMENTAL_PCI_WINDOW_SYSCALL_OPEN` 打开当前启动 MCFG index 0；
 - `DESCRIBE` 校验 segment/start_bus/end_bus/length/window_index，未读取 physical base；
-- 不映射 ECAM、不发布 PCI device、不 claim。
+- 映射 4 KiB ECAM，读取 bus0/dev0 vendor ID（非 `0xffff`），再 UNMAP/CLOSE；
+- 不发布 PCI device、不 claim。
 
 结果：production EFI/QEMU runner exit 0，`main_source=thread-exit`。证据在
-`out/smoke-pciwin/`。该证据只覆盖 OPEN/DESCRIBE；MAP/UNMAP 尚未实现。
+`out/smoke-pciwin/`。该证据覆盖 4K MAP/UNMAP；2 MiB 分块和 authority 吊销仍未完成。
