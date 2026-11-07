@@ -378,6 +378,8 @@ _UID/_CRS/范围错误；该证据不是设备发布或 PIO/IRQ authority。证�
 - 构造 `zero_experimental_device_publish_request_t`，发布一个不在 Kernel 静态
   COM2 profile 中的 `LEGACY_IO 0x3f8/8` 测试 locator；
 - 首次发布返回 0，重复同 locator 返回 `-EEXIST`；
+- `expected_generation=1` 的相同 evidence/resources update 返回 0；
+  再用旧 generation 返回 `-ESTALE`，`expected_generation=2` 再次 update 返回 0；
 - 不 claim、不触碰硬件，不证明 COM2 动态目录迁移或发布后 claim。
 
 复跑：

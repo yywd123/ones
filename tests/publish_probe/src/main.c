@@ -65,6 +65,19 @@ void ones_init(void) {
         (uint64_t)catalog, (uint64_t)&request, 0, 0, 0, 0);
     if (duplicate != -17) finish(4);
 
+    request.expected_generation = 1;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH,
+            (uint64_t)catalog, (uint64_t)&request, 0, 0, 0, 0) != 0)
+        finish(6);
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH,
+            (uint64_t)catalog, (uint64_t)&request, 0, 0, 0, 0)
+            != -SYSCALL_ESTALE)
+        finish(7);
+    request.expected_generation = 2;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH,
+            (uint64_t)catalog, (uint64_t)&request, 0, 0, 0, 0) != 0)
+        finish(8);
+
     if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)catalog, 0, 0, 0, 0, 0) != 0)
         finish(5);
     invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
