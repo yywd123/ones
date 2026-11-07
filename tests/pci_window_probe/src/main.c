@@ -195,8 +195,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     /* 错误 vendor 不能借已有记录绕过 Kernel config 复核。 */
     publish.expected_generation = 1;
     publish.locator.vendor_id ^= 1;
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, (uint64_t)catalog,
-            (uintptr_t)&publish, 0, 0, 0, 0) != -SYSCALL_EINVAL)
+    long bad_publish = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH,
+        (uint64_t)catalog, (uintptr_t)&publish, 0, 0, 0, 0);
+    if (bad_publish != -SYSCALL_ENOTSUP && bad_publish != -SYSCALL_EINVAL)
         fail(131);
     publish.locator.vendor_id ^= 1;
 
@@ -212,6 +213,38 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         (uint64_t)scan, (uintptr_t)&next, 0, 0, 0, 0);
     if (item != ZERO_EXPERIMENTAL_DEVICE_SCAN_ITEM || !next.view_handle)
         fail(133);
+
+    int saw_bar = 0;
+    uint32_t cursor = 0;
+    for (;;) {
+        alignas(8) unsigned char record[128];
+        long span = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_VIEW_DESCRIBE,
+            next.view_handle, cursor, (uintptr_t)record, sizeof(record), 0, 0);
+        if (span == 0)
+            break;
+        if (span < (long)sizeof(zero_experimental_device_record_header_t)
+                || span > (long)sizeof(record) || (span & 7))
+            fail(135);
+        zero_experimental_device_record_header_t *header =
+            (zero_experimental_device_record_header_t *)record;
+        if (header->size == 0 || header->size > (uint32_t)span)
+            fail(136);
+        if (header->type == ZERO_EXPERIMENTAL_DEVICE_RECORD_MMIO_DETAIL
+                && header->size
+                    == sizeof(zero_experimental_device_mmio_detail_record_t)) {
+            zero_experimental_device_mmio_detail_record_t *mmio =
+                (zero_experimental_device_mmio_detail_record_t *)record;
+            if (mmio->physical_base == bar_base && mmio->length != 0
+                    && mmio->page_granularity == ZERO_PAGE_SIZE
+                    && mmio->cache_policy
+                        == ZERO_EXPERIMENTAL_DEVICE_MMIO_CACHE_UC)
+                saw_bar = 1;
+        }
+        cursor += (uint32_t)span;
+    }
+    if (!saw_bar)
+        fail(137);
+
     if (invoke(SYSCALL_CAP_CLOSE, next.view_handle, 0, 0, 0, 0, 0)
             || invoke(SYSCALL_CAP_CLOSE, (uint64_t)scan, 0, 0, 0, 0, 0))
         fail(134);

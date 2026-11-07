@@ -429,5 +429,5 @@ uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保�
 close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 2 MiB 块冲突后的整体回滚，以及 bus0 枚举找到 Bochs VGA
 `1234:1111/0x030000` 并通过 Kernel config 复核 PUBLISH；错误 vendor 的 update
-被拒绝，正确记录可从 catalog scan 取得；同时读取 BAR0/BAR1，但明确不发布
-MMIO resource（没有 BAR 长度 authority）。
+被拒绝，正确记录可从 catalog scan 取得；BAR 长度由 Kernel 的
+`pci_function_query_bar_info` 生成，sizing 失败按 0，caller 不提供 resource。
