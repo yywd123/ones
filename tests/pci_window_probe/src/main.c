@@ -13,6 +13,7 @@
 
 #define PCI_ECAM_VA UINT64_C(0x5000000)
 #define PCI_ECAM_MAP_BYTES UINT64_C(0x200000)
+#define PCI_ECAM_FULL_VA UINT64_C(0x40000000)
 
 static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
                    uint64_t d, uint64_t e, uint64_t f) {
@@ -85,12 +86,31 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (zero_experimental_pci_window_open((uint64_t)catalog, 0, &window2) != 0
             || !window2)
         fail(114);
+    if (zero_experimental_pci_window_map(window2, 0, descriptor.length,
+            PCI_ECAM_FULL_VA) != 0)
+        fail(120);
+    if (*(volatile uint16_t *)PCI_ECAM_FULL_VA == 0xffff)
+        fail(121);
+    if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_FULL_VA,
+            descriptor.length) != 0)
+        fail(122);
+
+    /* 第二个 2 MiB 块冲突：首个块必须被回滚。 */
+    if (zero_experimental_pci_window_map(window2, PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_MAP_BYTES, PCI_ECAM_FULL_VA + PCI_ECAM_MAP_BYTES) != 0)
+        fail(123);
+    if (zero_experimental_pci_window_map(window2, 0, 2 * PCI_ECAM_MAP_BYTES,
+            PCI_ECAM_FULL_VA) != -SYSCALL_EEXIST)
+        fail(124);
     if (zero_experimental_pci_window_map(window2, 0, PCI_ECAM_MAP_BYTES,
-            PCI_ECAM_VA) != 0)
-        fail(115);
-    if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_VA,
+            PCI_ECAM_FULL_VA) != 0)
+        fail(125);
+    if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_FULL_VA,
             PCI_ECAM_MAP_BYTES) != 0)
-        fail(116);
+        fail(126);
+    if (zero_experimental_pci_window_unmap(window2,
+            PCI_ECAM_FULL_VA + PCI_ECAM_MAP_BYTES, PCI_ECAM_MAP_BYTES) != 0)
+        fail(127);
     if (invoke(SYSCALL_CAP_CLOSE, window2, 0, 0, 0, 0, 0) != 0)
         fail(117);
 

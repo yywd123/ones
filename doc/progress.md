@@ -425,6 +425,6 @@ uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保�
 - 不发布 PCI device、不 claim。
 
 结果：production EFI/QEMU runner exit 0，`main_source=thread-exit`。证据在
-`out/smoke-pciwin/`。该证据覆盖 4K/2M MAP/UNMAP、misaligned `-EINVAL`、重复 VA `-EEXIST`，
-以及 close-with-mapping（close 后重新 OPEN 在同一 VA 可再 MAP）和 catalog
-close 吊销（旧 window MAP 失败）。
+`out/smoke-pciwin/`。该证据覆盖 4K/2M MAP/UNMAP、misaligned `-EINVAL`、重复 VA `-EEXIST`、
+close-with-mapping、catalog close 吊销、256 MiB 全窗口映射，以及第二个
+2 MiB 块冲突后的整体回滚。
