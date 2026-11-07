@@ -41,7 +41,7 @@
 
 第一切片完成定义：不能只“启动了一个名为`firmware_service`的进程”。必须有真实的userspace table directory、`orig_base` resolver、private copy和最小uACPI bootstrap执行路径；至少有一个正常闭包和多个具体typed负例。QEMU/真实firmware不自动证明resolver的所有权语义；host模型与guest执行分别报告。
 
-当前进度：A1.1/A1.2已有Python host模型及具体正常/负例；A1.3/A1.4已用本地uACPI完成host namespace load和DataTableRegion写private DSDT，尚未使用Zero memory object或guest交付；A1.5已有目录复审并修正builder预算与typed错误，bootstrap三项oracle finding已修复并经定向fresh复核关闭。模型在`services/firmware_service/src/table_directory.py`，真实库实验为`tools/verify_firmware_bootstrap.py`；实际命令、证据与剩余依赖归`doc/progress.md`。host实验及其bootstrap复审已收口，但动态表身份、Zero object和guest交付未完成，不将host执行标为完整A1或生产firmware_service。
+当前进度：A1.1/A1.2已有Python host模型及具体正常/负例；ones guest 已有 `firmware-probe`：通过 FWMW/window 用真实 QEMU uACPI namespace 找到 PNP0501/UID2 并校验 COM2 `_CRS`（不发布、无硬件 effect）；A1.3/A1.4 尚未使用 Zero memory object/guest private copy；A1.5已有目录复审并修正builder预算与typed错误，bootstrap三项oracle finding已修复并经定向fresh复核关闭。模型在`services/firmware_service/src/table_directory.py`，真实库实验为`tools/verify_firmware_bootstrap.py`；实际命令、证据与剩余依赖归`doc/progress.md`。host实验及其bootstrap复审已收口，但动态表身份、Zero object和guest交付未完成，不将host执行标为完整A1或生产firmware_service。
 
 不做清单：FACS不复制成假共享状态；不提供Kernel `memory_object_dup()`；不把原始physical address映射成userspace authority；不为了兼容uACPI而修改RO snapshot里的地址或checksum；不实现完整AML policy、OpRegion、GPE、Notify、SCI重arm或自动重启。
 

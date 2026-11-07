@@ -352,3 +352,20 @@ production smoke：runner exit 0，`main_source=thread-exit`，uACPI initialize/
 FWTB key/payload 和 `bootstrap_open` 的 `out_fwtb` 参数已删除；ones 重新导出 ABI snapshot、
 重建 `uacpi` bundle 后，production smoke 仍为 runner exit 0 / `main_source=thread-exit`。
 证据在 `out/smoke-uacpi-epoch4/`。
+
+### 2026-11-07 guest firmware probe：uACPI 真实 COM2 发现
+
+新增 `tests/firmware_probe` 窄程序（`tools/build.py --program firmware-probe`）：
+
+- 用 FWMW + firmware window 建立 guest uACPI；
+- 遍历真实 QEMU namespace，按 `_HID` 找 `PNP0501`；
+- 校验 `_UID == 2`，读取 `_CRS` 并校验 COM2 `IO 0x2f8/8`、`IRQ 3`；
+- 只读 `_HID/_UID/_CRS`，不做 PCI/IO 访问，不产生硬件 effect，也不发布设备。
+
+复跑：
+
+    python3 tools/build.py --abi out/abi-firmware --packer ../zero/scripts/pack-root-bundle.py --program firmware-probe --output out/build-fwprobe
+    python3 tools/smoke.py --zero ../zero --kernel ../zero/output/scaffold-results/debug/<production-vtd-run>/build-inputs --firmware /usr/share/ovmf/OVMF.fd --build out/build-fwprobe --output out/smoke-fwprobe
+
+结果：runner exit 0，`main_source=thread-exit`。退出码已在程序内区分 bootstrap/window/uACPI/未找到/
+_UID/_CRS/范围错误；该证据不是设备发布或 PIO/IRQ authority。证据在 `out/smoke-fwprobe/`。

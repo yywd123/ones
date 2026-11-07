@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--bad-rights", action="store_true")
     parser.add_argument("--peer-death", action="store_true")
@@ -57,7 +57,7 @@ def main():
         flags += ["-DONES_BAD_EXPECTATION=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S",
         ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
-    if args.program == "uacpi":
+    if args.program in ("uacpi", "firmware-probe"):
         sources.append(ROOT / "runtime/src/uacpi_osl.c")
         sources.extend(UACPI_SOURCES)
         flags += ["-I" + str(UACPI_ROOT / "include"),
@@ -72,6 +72,8 @@ def main():
         child_sources = [ROOT / "tests/device_claim_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
+    elif args.program == "firmware-probe":
+        sources[2] = ROOT / "tests/firmware_probe/src/main.c"
     elif args.program not in ("initial", "uacpi"):
         sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
@@ -112,7 +114,7 @@ def main():
     linker = ROOT / "init/src/x86_64/init.ld"
     elf, bundle = output / "init.elf", output / "root.bnd"
     link_flags = ["-nostdlib", "-z", "noexecstack", "-T", str(linker), "-o", str(elf)]
-    if args.program == "uacpi":
+    if args.program in ("uacpi", "firmware-probe"):
         link_flags.append("--gc-sections")
     commands += [["ld", *link_flags, *map(str, objects)],
                  [sys.executable, str(packer), str(elf), str(bundle)]]
