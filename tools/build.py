@@ -49,17 +49,18 @@ def main():
              "-I" + str(abi / "include"), "-MMD"]
     if args.bad_expectation:
         flags += ["-DONES_BAD_EXPECTATION=1"]
-    sources = [ROOT / "runtime/src/x86_64/start.S", ROOT / "init/src/main.c"]
+    sources = [ROOT / "runtime/src/x86_64/start.S",
+        ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
     child_sources = []
     if args.program == "device-probe":
-        sources[1] = ROOT / "tests/device_probe/src/main.c"
+        sources[2] = ROOT / "tests/device_probe/src/main.c"
     elif args.program == "device-claim":
-        sources[1] = ROOT / "tests/device_claim_probe/src/main.c"
+        sources[2] = ROOT / "tests/device_claim_probe/src/main.c"
         child_sources = [ROOT / "tests/device_claim_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
     elif args.program != "initial":
-        sources[1] = ROOT / "tests/process_probe/src/parent.c"
+        sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
         if args.program == "ipc-probe":
@@ -92,7 +93,7 @@ def main():
         if args.bad_peer_death:
             flags += ["-DONES_BAD_PEER_DEATH=1"]
 
-    objects = [output / "start.o", output / "main.o"]
+    objects = [output / "start.o", output / "syscall.o", output / "main.o"]
     commands = [[args.cc, *flags, "-c", str(source), "-o", str(obj)]
                 for source, obj in zip(sources, objects)]
     linker = ROOT / "init/src/x86_64/init.ld"

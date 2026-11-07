@@ -289,3 +289,28 @@ GCC 与 Clang 各六模式（normal、bad-reference、bad-checksum、checksum-re
 工具修正：`--bad-expectation` 原来只在有 child_sources 时加宏，`device-probe` 会被静默忽略；现对所有 program 生效。`--bad-rights` 允许 `device-claim`。Zero runner 把 `com2.log` 加入成功 receipt，避免成功路径丢掉第二串口证据。ones 自身 `out/abi-device` 也按当前 Zero 头重新导出；旧快照没有 `DEVICE_LOCATOR` 记录，导致 `test_device_probe_build` 编译失败。
 
 未覆盖：publish syscall/update、退休/换代/incarnation 变化、PCI、IRQ 投递/服务、display/PS2；ONS-003-A 仍不是完整完成。
+
+### 2026-11-07 T-FW-4a：guest 消费 firmware window
+
+Zero 已交付 construction epoch 3 的 `FWMW` attachment（window handle、region count、
+RSDP physical）。ones root 新增最小消费者，不启动 uACPI：
+
+- 从 `bootstrap_open` 找到 `FWMW`，拒绝 missing/ABSENT/零 handle/零 region；
+- 只用 `FWMW.rsdp_physical` 定位 window region，不读取 FWTB snapshot，不扫描全内存；
+- 通过 `FIRMWARE_WINDOW_MAP` 只映射 RSDP 所在 4 KiB 页，校验 `RSD PTR ` 与 v1 checksum，
+  再用 `FIRMWARE_WINDOW_UNMAP` 撤销；成功以 `thread-exit` 结束。
+
+复跑命令（新 output）：
+
+    python3 tools/export_abi.py --zero ../zero --consumer firmware --output out/abi-firmware
+    python3 tools/build.py --abi out/abi-firmware --packer ../zero/scripts/pack-root-bundle.py --output out/build-fw
+    python3 tools/smoke.py --zero ../zero \
+      --kernel ../zero/output/scaffold-results/debug/<production-vtd-run>/build-inputs \
+      --firmware /usr/share/ovmf/OVMF.fd --build out/build-fw --output out/smoke-fw
+
+实际结果：runner exit 0，`main_source=thread-exit`，`main_status_state=not-applicable`；
+说明 guest 成功消费了 Kernel 交付的真实 window，而非 host 合成表。证据在 `out/smoke-fw/`。
+
+边界：这只证明 RSDP 页读取和 window map/unmap 接线；uACPI initialize/namespace、
+XSDT/RSDT/FADT/DSDT 解析、OSL alloc/mutex、OpRegion/SCI/GPE 均未接入。`FWTB` snapshot
+仍是 Kernel 生成的过渡事实，但 ones root 当前路径不依赖它。

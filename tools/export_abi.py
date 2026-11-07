@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import subprocess
 
-HEADERS = ("zero/experimental/clock.h", "zero/experimental/execution.h")
-PROCESS_HEADERS = HEADERS + ("zero/abi.h", "zero/experimental/construction.h",
-    "zero/experimental/memory_object.h", "zero/experimental/capability.h",
-    "zero/experimental/wait.h")
+PROCESS_HEADERS = ("zero/experimental/clock.h", "zero/experimental/execution.h",
+    "zero/abi.h", "zero/experimental/construction.h", "zero/experimental/memory_object.h",
+    "zero/experimental/capability.h", "zero/experimental/wait.h")
+FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/runtime.h", "zero/experimental/debug.h",
+    "zero/experimental/firmware_window.h")
+HEADERS = FIRMWARE_HEADERS
 IPC_HEADERS = PROCESS_HEADERS + ("zero/experimental/endpoint.h",)
 DEVICE_HEADERS = PROCESS_HEADERS + ("zero/experimental/device.h",)
 
@@ -20,14 +22,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zero", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--consumer", choices=("initial", "process", "ipc", "device"), default="initial")
+    parser.add_argument("--consumer", choices=("initial", "process", "ipc", "device", "firmware"), default="initial")
     args = parser.parse_args()
     zero = args.zero.resolve()
     output = args.output.resolve()
     if output.exists():
         parser.error("export destination must not exist; select a new snapshot directory")
     headers = {"initial": HEADERS, "process": PROCESS_HEADERS, "ipc": IPC_HEADERS,
-        "device": DEVICE_HEADERS}[args.consumer]
+        "device": DEVICE_HEADERS, "firmware": FIRMWARE_HEADERS}[args.consumer]
     payloads = {name: (zero / "include" / name).read_bytes() for name in headers}
     for name, data in payloads.items():
         import re
