@@ -343,6 +343,55 @@ static int wait_receipt_state(uint64_t receipt, uint32_t expected,
     }
 }
 
+static void publish_com2(uint64_t catalog) {
+    zero_experimental_device_publish_request_t request;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.size = sizeof(request);
+    request.epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH;
+    request.flags = ZERO_EXPERIMENTAL_DEVICE_FLAG_PRESENT
+        | ZERO_EXPERIMENTAL_DEVICE_FLAG_CLAIMABLE;
+    request.class_identity.low
+        = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_LOW;
+    request.class_identity.high
+        = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
+    request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
+    request.locator.legacy_base = COM2_BASE;
+    request.locator.legacy_length = COM2_LENGTH;
+    request.property_count = 1;
+    request.properties[0].namespace_id
+        = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;
+    request.properties[0].key
+        = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_PLATFORM_INSTANCE;
+    request.properties[0].value
+        = ZERO_EXPERIMENTAL_DEVICE_PLATFORM_INSTANCE_COM2;
+    request.resource_count = 2;
+    request.resources[0].key = 11;
+    request.resources[0].length = COM2_LENGTH;
+    request.resources[0].operation_rights
+        = ZERO_EXPERIMENTAL_DEVICE_PIO_RIGHT_MASK;
+    request.resources[0].minimum_granularity = 1;
+    request.resources[0].policy0 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
+    request.resources[0].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_PIO;
+    request.resources[0].detail0 = COM2_BASE;
+    request.resources[0].detail1 = COM2_LENGTH;
+    request.resources[0].detail2 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
+    request.resources[1].key = 12;
+    request.resources[1].length = 1;
+    request.resources[1].operation_rights
+        = ZERO_EXPERIMENTAL_DEVICE_IRQ_RIGHT_MASK;
+    request.resources[1].minimum_granularity = 1;
+    request.resources[1].policy0
+        = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLICY_LEVEL_SERVICE;
+    request.resources[1].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_IRQ;
+    request.resources[1].detail0 = ZERO_EXPERIMENTAL_DEVICE_IRQ_ROUTE_GSI;
+    request.resources[1].detail1 = 3;
+    request.resources[1].detail2 = ZERO_EXPERIMENTAL_DEVICE_IRQ_TRIGGER_LEVEL;
+    request.resources[1].detail3 = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLARITY_HIGH;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, catalog,
+               (uint64_t)&request, 0, 0, 0, 0) != 0)
+        fail(130, 0);
+}
+
 __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     zero_experimental_construction_bootstrap_facts_t facts;
     if (!bootstrap
@@ -354,6 +403,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
                           0, 0, 0, 0, 0, 0);
     if (catalog < 0) fail(102, 0);
+    publish_com2((uint64_t)catalog);
     long scan = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_SCAN,
                        catalog, 0, 0, 0, 0, 0);
     if (scan < 0) fail(103, 0);
@@ -484,12 +534,12 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (invoke(SYSCALL_MEMORY_MAP, boot_memory, PARENT_BOOT_VA,
                MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
         fail(119, child);
-    volatile child_bootstrap_t *bootstrap =
+    volatile child_bootstrap_t *child_boot =
         (volatile child_bootstrap_t *)PARENT_BOOT_VA;
-    bootstrap->magic = CHILD_BOOT_MAGIC;
-    bootstrap->pio_handle = handles.pio;
-    bootstrap->byte = COM2_BYTE;
-    bootstrap->reserved = 0;
+    child_boot->magic = CHILD_BOOT_MAGIC;
+    child_boot->pio_handle = handles.pio;
+    child_boot->byte = COM2_BYTE;
+    child_boot->reserved = 0;
     if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
                boot_memory, child, CHILD_BOOT_VA, MEMORY_PROT_READ, 0, 0)
         || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))

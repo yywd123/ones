@@ -395,3 +395,19 @@ _UID/_CRS/范围错误；该证据不是设备发布或 PIO/IRQ authority。证�
 
 结果：GCC/TCG/SMP1 runner exit 0，`main_source=thread-exit`。证据在
 `out/smoke-publish-probe/`。
+
+### 2026-11-07 COM2 动态发布 claim
+
+Kernel 删除 `main.c` 的静态 COM2 发布后，ones root 在 `device_claim_probe` 中先构造
+公开 PUBLISH 请求提交 COM2，再走原有 catalog scan / claim / child PIO 路径。
+
+证据：
+
+    out/smoke-device-claim/
+        runner exit 0
+        main_source=thread-exit
+        receipt/com2.log = "G"
+
+该证据证明 PUBLISH -> claim -> 0x2f8 effect；PUBLISH 的 COM2 候选目前仍是 probe 内的
+显式 bootstrap 数据，不是 uACPI discovery 与 publish 的同一条链。`firmware-probe`
+仍单独证明 uACPI 能发现 COM2；合并两者是下一步。

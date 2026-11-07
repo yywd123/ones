@@ -18,9 +18,59 @@ static __attribute__((noreturn)) void finish(uint64_t status) {
     __builtin_trap();
 }
 
+static void publish_com2(uint64_t catalog) {
+    zero_experimental_device_publish_request_t request;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.size = sizeof(request);
+    request.epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH;
+    request.flags = ZERO_EXPERIMENTAL_DEVICE_FLAG_PRESENT
+        | ZERO_EXPERIMENTAL_DEVICE_FLAG_CLAIMABLE;
+    request.class_identity.low
+        = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_LOW;
+    request.class_identity.high
+        = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
+    request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
+    request.locator.legacy_base = 0x2f8;
+    request.locator.legacy_length = 8;
+    request.property_count = 1;
+    request.properties[0].namespace_id
+        = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;
+    request.properties[0].key
+        = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_PLATFORM_INSTANCE;
+    request.properties[0].value
+        = ZERO_EXPERIMENTAL_DEVICE_PLATFORM_INSTANCE_COM2;
+    request.resource_count = 2;
+    request.resources[0].key = 11;
+    request.resources[0].length = 8;
+    request.resources[0].operation_rights
+        = ZERO_EXPERIMENTAL_DEVICE_PIO_RIGHT_MASK;
+    request.resources[0].minimum_granularity = 1;
+    request.resources[0].policy0 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
+    request.resources[0].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_PIO;
+    request.resources[0].detail0 = 0x2f8;
+    request.resources[0].detail1 = 8;
+    request.resources[0].detail2 = ZERO_EXPERIMENTAL_DEVICE_PIO_WIDTH_MASK;
+    request.resources[1].key = 12;
+    request.resources[1].length = 1;
+    request.resources[1].operation_rights
+        = ZERO_EXPERIMENTAL_DEVICE_IRQ_RIGHT_MASK;
+    request.resources[1].minimum_granularity = 1;
+    request.resources[1].policy0
+        = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLICY_LEVEL_SERVICE;
+    request.resources[1].type = ZERO_EXPERIMENTAL_DEVICE_RESOURCE_IRQ;
+    request.resources[1].detail0 = ZERO_EXPERIMENTAL_DEVICE_IRQ_ROUTE_GSI;
+    request.resources[1].detail1 = 3;
+    request.resources[1].detail2 = ZERO_EXPERIMENTAL_DEVICE_IRQ_TRIGGER_LEVEL;
+    request.resources[1].detail3 = ZERO_EXPERIMENTAL_DEVICE_IRQ_POLARITY_HIGH;
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PUBLISH, catalog,
+               (uint64_t)&request, 0, 0, 0, 0) != 0)
+        finish(130);
+}
+
 void ones_init(void) {
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN, 0, 0, 0, 0, 0, 0);
     if (catalog < 0) finish(101);
+    publish_com2(catalog);
     long scan = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_SCAN, catalog, 0, 0, 0, 0, 0);
     if (scan < 0) finish(102);
     unsigned bochs = 0;
