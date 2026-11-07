@@ -26,6 +26,11 @@ static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
     return (long)number;
 }
 
+static uint32_t ecam_read32(uintptr_t base, uint32_t dev, uint32_t offset) {
+    return *(volatile uint32_t *)(base + (uint64_t)dev * UINT64_C(0x8000)
+        + offset);
+}
+
 static __attribute__((noreturn)) void fail(uint64_t status) {
     invoke(SYSCALL_PROCESS_EXIT, status, 0, 0, 0, 0, 0);
     __builtin_trap();
@@ -91,6 +96,27 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         fail(120);
     if (*(volatile uint16_t *)PCI_ECAM_FULL_VA == 0xffff)
         fail(121);
+
+    unsigned functions = 0;
+    int bochs_vga = 0;
+    for (uint32_t dev = 0; dev < 32; dev++) {
+        uint32_t id = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, dev, 0);
+        uint16_t vendor = (uint16_t)(id & 0xffff);
+        uint16_t device = (uint16_t)(id >> 16);
+        if (vendor == 0xffff)
+            continue;
+        functions++;
+        uint32_t class_code = ecam_read32((uintptr_t)PCI_ECAM_FULL_VA, dev,
+            0x08) >> 8;
+        if (vendor == 0x1234 && device == 0x1111
+                && class_code == 0x030000)
+            bochs_vga = 1;
+    }
+    if (functions == 0)
+        fail(128);
+    if (!bochs_vga)
+        fail(129);
+
     if (zero_experimental_pci_window_unmap(window2, PCI_ECAM_FULL_VA,
             descriptor.length) != 0)
         fail(122);

@@ -426,5 +426,6 @@ uACPI discovery -> PUBLISH -> claim -> 0x2f8（"G"）。`firmware-probe` 仍保�
 
 结果：production EFI/QEMU runner exit 0，`main_source=thread-exit`。证据在
 `out/smoke-pciwin/`。该证据覆盖 4K/2M MAP/UNMAP、misaligned `-EINVAL`、重复 VA `-EEXIST`、
-close-with-mapping、catalog close 吊销、256 MiB 全窗口映射，以及第二个
-2 MiB 块冲突后的整体回滚。
+close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
+2 MiB 块冲突后的整体回滚，以及 bus0 枚举找到 Bochs VGA
+`1234:1111/0x030000`。
