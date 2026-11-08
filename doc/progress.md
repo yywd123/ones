@@ -449,3 +449,20 @@ close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 
 历史红证人：在 Kernel 补上 MMIO publication 之前，`CLAIM_COMMIT` 返回
 `-ENOENT`（状态 `0x5002`）；该断言一度固定在 probe 里，接上后改回成功路径。
+
+## ONS-003-D 前置：PS/2 固件发现（guest）
+
+新增 `tests/ps2_probe`（`tools/build.py --program ps2-probe`）与
+`runtime/src/ps2_discovery.c`：
+
+- 只读发现 PNP0303，读 `_CRS`，返回控制器端口与 IRQ；
+- 断言 QEMU q35 的实际形状：两个单字节端口 0x60/0x64、IRQ 1、edge/high；
+- 不访问 IO、不发布设备、不 claim。
+
+结果：production EFI/QEMU runner exit 0，`main_source=thread-exit`，
+没有命中任何断言失败分支。证据在 `out/smoke-ps2/`。
+
+这条只证明固件侧事实可被 ones 读到。控制器初始化、扫描码读取、
+按键事件仍需要 Kernel 侧先支持"一个 claim 持多个 PIO 范围"与
+端口独占（Zero `af82187`、`d1ecb9c` 已落地），以及 locator 身份换代
+（Zero `doc/roadmap/legacy-locator-identity.md`，待确认）。

@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--bad-rights", action="store_true")
     parser.add_argument("--peer-death", action="store_true")
@@ -57,10 +57,12 @@ def main():
         flags += ["-DONES_BAD_EXPECTATION=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S",
         ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
-    if args.program in ("uacpi", "firmware-probe", "device-claim"):
+    if args.program in ("uacpi", "firmware-probe", "device-claim", "ps2-probe"):
         sources.append(ROOT / "runtime/src/uacpi_osl.c")
-        if args.program in ("firmware-probe", "device-claim"):
+        if args.program in ("firmware-probe", "device-claim", "ps2-probe"):
             sources.append(ROOT / "runtime/src/firmware_discovery.c")
+        if args.program == "ps2-probe":
+            sources.append(ROOT / "runtime/src/ps2_discovery.c")
         sources.extend(UACPI_SOURCES)
         flags += ["-I" + str(UACPI_ROOT / "include"),
                   "-I" + str(ROOT / "runtime/src"),
@@ -78,6 +80,8 @@ def main():
         sources[2] = ROOT / "tests/firmware_probe/src/main.c"
     elif args.program == "publish-probe":
         sources[2] = ROOT / "tests/publish_probe/src/main.c"
+    elif args.program == "ps2-probe":
+        sources[2] = ROOT / "tests/ps2_probe/src/main.c"
     elif args.program == "pci-window-probe":
         sources[2] = ROOT / "tests/pci_window_probe/src/main.c"
         child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
@@ -123,7 +127,7 @@ def main():
     linker = ROOT / "init/src/x86_64/init.ld"
     elf, bundle = output / "init.elf", output / "root.bnd"
     link_flags = ["-nostdlib", "-z", "noexecstack", "-T", str(linker), "-o", str(elf)]
-    if args.program in ("uacpi", "firmware-probe", "device-claim"):
+    if args.program in ("uacpi", "firmware-probe", "device-claim", "ps2-probe"):
         link_flags.append("--gc-sections")
     commands += [["ld", *link_flags, *map(str, objects)],
                  [sys.executable, str(packer), str(elf), str(bundle)]]
