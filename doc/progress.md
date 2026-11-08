@@ -466,3 +466,19 @@ close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 按键事件仍需要 Kernel 侧先支持"一个 claim 持多个 PIO 范围"与
 端口独占（Zero `af82187`、`d1ecb9c` 已落地），以及 locator 身份换代
 （Zero `doc/roadmap/legacy-locator-identity.md`，待确认）。
+
+## ONS-003-D 进展：控制器状态机与 capability 适配
+
+- `drivers/ps2/src/controller.c`：i8042 状态机。关 AUX 转发、清 translation、
+  显式设 Set 2 并读回确认、使能扫描；输入缓冲等待有界，超时失败不死等。
+- `runtime/src/ps2_capability.c`：把两个已安装的 PIO capability 适配成
+  控制器需要的 read/write 回调；端口号到 handle 的映射由调用者给出，
+  未知端口直接失败。
+- `tests/test_ps2_controller.py`：host 跑同一状态机，覆盖配置字节正确、
+  无数据不阻塞、正常取字节、AUX 字节被拒、扫描码进解析器、
+  输入缓冲常满时初始化失败。GCC/Clang 都跑。
+
+未完成：guest 侧 claim。`LEGACY_IO` locator 只能表达一段连续端口，
+PS/2 的两个不连续端口（0x60/0x64）无法用现有 locator 描述。
+需要 Zero 侧 locator 换代（`doc/roadmap/legacy-locator-identity.md`）。
+Kernel 侧的 PS/2 claim backend 与多 PIO 租约已经就绪（Zero `0661592`）。
