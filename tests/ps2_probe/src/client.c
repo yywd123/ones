@@ -50,6 +50,7 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
     uint64_t deadline = (uint64_t)now + boot->wait_budget_ns;
 
     int saw_press = 0;
+    int saw_release = 0;
     int saw_other = 0;
     for (;;) {
         client_receive_t receive;
@@ -63,9 +64,17 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
         receive.descriptor.inline_capacity = sizeof(ones_ps2_event_t);
         long received = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_RECEIVE,
             boot->event_handle, (uint64_t)&receive, 0, 0, 0, 0);
+        if (received == -SYSCALL_EOBJCLOSED) {
+            /* 驱动退出后 root 关掉发送侧：这一条才是正常收尾，不靠超时。 */
+            status = (saw_press && saw_release) ? 0 : 74;
+            goto finish;
+        }
         if (received == -SYSCALL_ETIMEDOUT || received == -SYSCALL_EAGAIN) {
-            /* 70 = 一条事件都没有；73 = 只收到别的键；72 = 有 press 无 release。 */
-            status = saw_press ? 72 : (saw_other ? 73 : 70);
+            /*
+             * 70 = 一条事件都没有；73 = 只收到别的键；72 = 有 press 无 release；
+             * 75 = press+release 都到了但通道一直没关（关闭语义没生效）。
+             */
+            status = (saw_press && saw_release) ? 75 : (saw_press ? 72 : (saw_other ? 73 : 70));
             goto finish;
         }
         if (received != 0) {
@@ -73,7 +82,8 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
             goto finish;
         }
         if (receive.descriptor.inline_length != sizeof(ones_ps2_event_t)
-                || (receive.event.flags & ~CLIENT_EVENT_FLAGS) != 0) {
+                || (receive.event.flags & ~CLIENT_EVENT_FLAGS) != 0
+                || receive.event.kind != ONES_PS2_EVENT_KIND_KEY) {
             status = 43;
             goto finish;
         }
@@ -81,12 +91,15 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
             saw_other = 1;
             continue;
         }
-        if (receive.event.flags & ONES_PS2_EVENT_PRESSED)
+        if (receive.event.flags & ONES_PS2_EVENT_PRESSED) {
             saw_press = 1;
-        else if (saw_press) {
-            status = 0;
+            continue;
+        }
+        if (!saw_press) {
+            status = 44;
             goto finish;
         }
+        saw_release = 1;
     }
 finish:
     invoke(SYSCALL_PROCESS_EXIT, status, 0, 0, 0, 0, 0);

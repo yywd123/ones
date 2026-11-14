@@ -76,8 +76,11 @@ Zero 侧的设备 authority 正文归 `zero:doc/roadmap/device-authority.md` 与
 
 ## 假设与失效条件
 
-- `A-PTR-1` QEMU q35 暴露 `PNP0F13`，`_CRS` 为 IRQ12 edge/high、无 PIO。
-  失效：不存在或形状不同 → 停止，不伪造发布；重新评估 `ONS-005` 的证据来源。
+- `A-PTR-1` **已确认**（T-PTR-0）：QEMU q35 暴露 `PNP0F13`，`_CRS` 为 IRQ12 edge/high、
+  无 PIO 窗口；同一进程里 `PNP0303` 的 0x60/0x64 + IRQ1 形状不变。
+  证据：`out/smoke-ptr0/`（不带注入跑到 driver 的 0x3c，说明 160/161/162/163 都没触发）、
+  `out/smoke-ptr0-key/`（`main_source=thread-exit`）。
+  失效时：不伪造发布。
 - `A-PTR-2` AUX 与键盘共用输出缓冲，status bit5 足以路由。
   失效：出现无法按 bit5 区分的控制器 → 需要改控制器抽象。
 - `A-PTR-3` "同一进程两个 claim"足以表达"一个控制器 owner"。
@@ -117,8 +120,8 @@ B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本�
 
 ### D-IN-3 事件记录是否设备中立
 
-    现状：ones_ps2_event_t = { sequence, code, flags, dropped }，键码是 Set 2 原始值，
-          client 自己知道 0x1c == 'a'。
+    现状：ones_ps2_event_t = { sequence, kind, code, flags, dropped }，`kind` 已落地
+          （`ONES_PS2_EVENT_KIND_KEY`），键码仍是 Set 2 原始值，client 自己知道 0x1c == 'a'。
     候选：
       A 保持原样，鼠标用不重叠的 code 段（推荐给"只有这一代设备"）
       B 加 kind（KEY/POINTER）+ 保持 Set-2 码（推荐）
@@ -146,6 +149,9 @@ B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本�
 ## 切片
 
     T-PTR-0  guest 读 PNP0F13（只读）：断言 IRQ12 edge/high、无 PIO；不存在则停
+             —— 已完成：发现入口改成一次走查取两个设备（`ones_firmware_discover_ps2`），
+             断言在 `tests/ps2_probe/src/main.c`（160 缺席 / 161 有 IO / 162 IRQ 不符 /
+             163 触发或极性不符）。
     T-PTR-1  Kernel：class/instance 常量 + PS2_MOUSE backend（valid/prepare 只 route IRQ12）
              反例：未加 backend 时鼠标 claim 走 COM2 分支得 -ENOTSUP
     T-PTR-2  控制器 AUX 路径：init 参数化、0xA8、config bit1、0xD4 前缀写、bit5 路由

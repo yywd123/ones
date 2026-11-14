@@ -72,11 +72,24 @@
     父：G-INPUT-1
     状态：PROPOSED
     验收：被授权的 client 阻塞在 `endpoint_receive`，收到 typed record
-          （code / flags / 序号 / dropped）；看到期望键的 press+release 后正常退出。
+          （kind / code / flags / 序号 / dropped）；看到期望键的 press+release 后正常退出。
     约束：C-INPUT-2
     证据：`out/smoke-ps2-life*` 的 `main_source=thread-exit`（driver 与 client 都退出 0）；
           同一 client 在 driver 不发事件时超时 0x46（70），构成红/绿对照。
     未覆盖：多 client、焦点、按键布局、快捷键（见 N-INPUT-2）。
+
+### R-INPUT-7 事件源消失对客户端可见
+
+    父：G-INPUT-1
+    状态：PROPOSED
+    验收：驱动退出后发送侧关闭，客户端从 `endpoint_receive` 得到关闭结果，并在此前提
+          （press+release 已收齐）下正常收尾；关闭前队列里的剩余事件仍被取完。
+          不允许只靠客户端自己的 deadline 超时结束。
+    约束：C-INPUT-2
+    证据：正向 `out/smoke-ps2-close/`（`main_source=thread-exit`）；把 root 的
+          `SHUTDOWN_SEND` 去掉后同一 goal 变 `main_status=0x4b`（75，"事件到齐但通道没关"），
+          构成红/绿对照。
+    未覆盖：驱动异常终止（非正常退出）时的关闭；多 client 下谁观察关闭。
 
 ## 约束
 

@@ -31,6 +31,7 @@ static int emit(ones_ps2_keyboard_t *keyboard, uint16_t code, uint16_t flags,
 {
     ones_ps2_event_t event = {
         .sequence = keyboard->sequence,
+        .kind = ONES_PS2_EVENT_KIND_KEY,
         .code = code,
         .flags = flags,
         .dropped = keyboard->dropped,

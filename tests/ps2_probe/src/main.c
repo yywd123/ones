@@ -123,7 +123,7 @@ static uint64_t hid_pnp0303(void)
         'P', 'N', 'P', '0', '3', '0', '3', 0);
 }
 
-static int publish_keyboard(uint64_t catalog, const ones_ps2_discovery_t *found)
+static int publish_keyboard(uint64_t catalog, const ones_ps2_resources_t *found)
 {
     zero_experimental_device_publish_request_t request;
     __builtin_memset(&request, 0, sizeof(request));
@@ -619,33 +619,47 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(103, 0);
 
     ones_ps2_discovery_t found;
-    int ret = ones_firmware_discover_ps2_keyboard(fw->handle,
+    int ret = ones_firmware_discover_ps2(fw->handle,
         fw->region_count, fw->rsdp_physical, &found);
     if (ret != 0)
         fail(100 + (uint64_t)(-ret), 0);
 
     /* QEMU q35 的实际形状：0x60/0x64 各长 1、IRQ 1 为 edge/high。 */
-    if (found.io_count != 2)
+    if (found.keyboard.io_count != 2)
         fail(120, 0);
-    uint64_t low = found.io[0].base < found.io[1].base
-        ? found.io[0].base : found.io[1].base;
-    uint64_t high = found.io[0].base < found.io[1].base
-        ? found.io[1].base : found.io[0].base;
+    uint64_t low = found.keyboard.io[0].base < found.keyboard.io[1].base
+        ? found.keyboard.io[0].base : found.keyboard.io[1].base;
+    uint64_t high = found.keyboard.io[0].base < found.keyboard.io[1].base
+        ? found.keyboard.io[1].base : found.keyboard.io[0].base;
     if (low != 0x60 || high != 0x64)
         fail(121, 0);
-    if (found.io[0].length != 1 || found.io[1].length != 1)
+    if (found.keyboard.io[0].length != 1 || found.keyboard.io[1].length != 1)
         fail(122, 0);
-    if (found.irq != 1)
+    if (found.keyboard.irq != 1)
         fail(123, 0);
-    if (found.trigger != UACPI_TRIGGERING_EDGE
-            || found.polarity != UACPI_POLARITY_ACTIVE_HIGH)
+    if (found.keyboard.trigger != UACPI_TRIGGERING_EDGE
+            || found.keyboard.polarity != UACPI_POLARITY_ACTIVE_HIGH)
         fail(124, 0);
+
+    /*
+     * 指针设备只读事实：存在、没有 IO 窗口（字节走控制器）、IRQ 12 为 edge/high。
+     * 形状不符就停在这里——不按猜测定 backend。
+     */
+    if (!found.mouse.present)
+        fail(160, 0);
+    if (found.mouse.io_count != 0)
+        fail(161, 0);
+    if (found.mouse.irq != 12)
+        fail(162, 0);
+    if (found.mouse.trigger != UACPI_TRIGGERING_EDGE
+            || found.mouse.polarity != UACPI_POLARITY_ACTIVE_HIGH)
+        fail(163, 0);
 
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
         0, 0, 0, 0, 0, 0);
     if (catalog < 0)
         fail(130, 0);
-    ret = publish_keyboard((uint64_t)catalog, &found);
+    ret = publish_keyboard((uint64_t)catalog, &found.keyboard);
     if (ret != 0)
         fail(140 + (uint64_t)(-ret), 0);
 
@@ -885,6 +899,14 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         create.audit_cookie, 180);
     if (driver_status != 0)
         fail(driver_status, child);
+
+    /*
+     * 驱动已经退出，root 关掉发送侧：客户端必须从通道上看到关闭而正常收尾，
+     * 而不是靠自己的 deadline 超时。这是"事件源消失对客户端可见"的证人。
+     */
+    if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SHUTDOWN, endpoint,
+            ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND, 0, 0, 0, 0))
+        fail(126, child);
     uint64_t client_status = wait_child_exit(client,
         client_inspect.process_identity, client_create.audit_cookie, 182);
     if (client_status != 0)

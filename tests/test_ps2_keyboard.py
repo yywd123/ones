@@ -51,6 +51,7 @@ int main(void)
     /* 1. make → press 事件，序号从 0 开始。 */
     assert(ones_ps2_keyboard_byte(&keyboard, 0x1c, sink, &state) == 1);
     assert(state.count == 1 && state.events[0].code == 0x1c
+        && state.events[0].kind == ONES_PS2_EVENT_KIND_KEY
         && state.events[0].flags == ONES_PS2_EVENT_PRESSED
         && state.events[0].sequence == 0 && state.events[0].dropped == 0);
     /* 2. break 前缀不产生事件。 */

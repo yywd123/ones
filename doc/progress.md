@@ -675,3 +675,21 @@ client.bin `7eea2079…`。证据目录 `out/smoke-ps2-life/`、`out/smoke-ps2-l
 
 判据：正向 `main_source=thread-exit`；不注入 `0x3c`（与重构前同码）。child 映像
 3437 B（仍 < 4096）。证据目录 `out/smoke-ps2-driver/`、`out/smoke-ps2-driver-nokey/`。
+
+## ONS-003-F 事件记录加 kind 与"事件源消失"语义
+
+`ones_ps2_event_t` 增加 `kind`（`ONES_PS2_EVENT_KIND_KEY`），并让客户端在驱动退出后
+从通道上观察到关闭（root 在 driver 退出后 `SHUTDOWN_SEND`），而不是靠自己的 deadline 结束。
+
+判据：正向 `out/smoke-ps2-close/` 为 `main_source=thread-exit`；去掉 `SHUTDOWN_SEND` 后
+变 `main_status=0x4b`（75："press+release 到齐但通道没关"）——这是 R-INPUT-7 的先红证人。
+顺带修正：client 现在要求 release 必须跟在 press 之后（44 = 顺序错），不再接受孤立 release。
+
+## ONS-005-A 指针设备只读事实（T-PTR-0）
+
+发现入口改成一次 ACPI 走查同时取 `PNP0303` 与 `PNP0F13`（`ones_ps2_discovery_t` 变成
+`keyboard`/`mouse` 两个资源记录），资源按固件原样记录，形状断言留在消费者。
+
+QEMU q35 的事实：`PNP0F13` 存在，`IRQ 12` 为 edge/high，**没有** PIO 窗口。
+证据：`out/smoke-ptr0/`（不注入跑到 driver 的 `0x3c`，说明 160..163 均未触发）、
+`out/smoke-ptr0-key/`（`main_source=thread-exit`）。

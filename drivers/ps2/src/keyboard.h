@@ -15,13 +15,21 @@
 #define ONES_PS2_EVENT_PRESSED 0x0001u
 #define ONES_PS2_EVENT_SYNTHESIZED 0x0002u
 
+/*
+ * 事件种类。客户端要能区分键盘与指针，而不是靠 code 空间恰好不重叠。
+ * 新增种类是 additive：已有种类编号不改。
+ */
+#define ONES_PS2_EVENT_KIND_KEY 1u
+#define ONES_PS2_EVENT_KIND_POINTER 2u
+
 typedef struct ones_ps2_event {
     uint64_t sequence;
+    uint16_t kind;
     uint16_t code;
     uint16_t flags;
+    uint16_t reserved;
     /* 累计丢弃数：客户端可用它判断"看到的事件不完整"。 */
     uint32_t dropped;
-    uint32_t reserved;
 } ones_ps2_event_t;
 
 typedef int (*ones_ps2_event_sink_t)(void *context,
