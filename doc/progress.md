@@ -702,3 +702,27 @@ QEMU q35 的事实：`PNP0F13` 存在，`IRQ 12` 为 edge/high，**没有** PIO 
 正是因为同一份事实写了两遍。多型号/多实例也更适合运行时报告。
 
 保留的结论：驱动的可分发单元形态是"入口 + 运行时需求请求"，不是"入口 + 静态资源表"。
+
+## ONS-006-A 设备表项参考实现（事实段 + 绑定段）
+
+`registry/src/entry.{h,c}`：表项两段、各有 owner。枚举方 publish（代际递增），驱动 bind 时
+必须交回自己看到的代际；设备消失由枚举方 retire，绑定失效；重新发现用更高代际让表项回到
+`DISCOVERED`。驱动自匹配只查 `DISCOVERED` 且 class 相同的行，查询本身不产生 authority。
+
+状态机：`FREE → DISCOVERED → BOUND → DEAD`，越权/过期/重复都返回明确错误
+（`ESTALE` / `EBUSY` / `EPERM` / `ENOENT`），不静默降级。
+
+判据：`tests/test_registry_entry.py` 用 gcc 与 clang 各跑一遍状态机（代际不符拒绑定、
+第二个驱动 `EBUSY`、错会话解绑 `EPERM`、设备消失后不可绑定、重新发现清绑定）。
+先红证人：把 `ones_entry_bind` 的代际比较改成恒不成立后，该测试 2 例失败；改回即绿。
+
+契约正文在 zero `doc/roadmap/device-registry-record.md`；grant 侧在
+`doc/roadmap/hardware-grant-contract.md`。**未接入 guest**，也还没有服务进程承载这张表。
+
+## ONS-006-B 硬件 grant 契约（提案）
+
+写了 grant 的记录/派生/撤销后置条件：子集、权利衰减、同父不重叠、形状良构；撤销必须
+mask/拆路/撤映射并让子 grant 持有者观察到终止。写明与 `pio_lease`、`prepare_isa_irq`、
+`resource_domain` 的映射，以及迁移顺序 G1..G4（G4 删除 claim/catalog/PUBLISH 与形状表）。
+三处未定项交给维护者：根 grant 怎么进 boot、`DERIVE` 链深度、MMIO length 语义。
+
