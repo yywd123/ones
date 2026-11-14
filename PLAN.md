@@ -8,9 +8,9 @@
 - 该结果证明启动和时钟消费，不证明稳定ABI、完整用户态运行时、驱动隔离或Doom可运行。
 - ONS-001既有联合证据来自当时的Zero工作树，只绑定 `out/smoke/manifest.json` 中记录的Kernel EFI、bundle、runner和firmware摘要；不能追认成后续commit的验证。
 - Zero已另行提交并push存档；ones尚无提交。开始goal时重新检查两仓status和HEAD，不从本计划推断实时状态。
-- 本轮进度与证据见`doc/progress.md`：ONS-002-B已有GCC/Clang guest支持性证据及错误预期断言，但缺独立public completion与异常退出证人，不标完整PASS；ONS-003-D完成host解析子集，未接controller。ONS-002-A/003-A/004-A调查为部分完成。
+- 本轮进度与证据见`doc/progress.md`：ONS-002-B已有GCC/Clang guest支持性证据及错误预期断言，但缺独立public completion与异常退出证人，不标完整PASS；ONS-003-D已在guest接上PS/2控制器（claim 0x60/0x64+IRQ1、host状态机、IRQ投递读数，见`doc/progress.md` ONS-003-D/E/F），仍未做有界按键事件流与input dispatcher。ONS-002-A/003-A/004-A调查为部分完成。
 - `ONS-002-C`已有父/子endpoint请求回复、无权请求、owner-death terminal state及带WAIT的receive返回`EOBJCLOSED`证人，GCC/Clang消费者与反向断言均有证据；尚未先观察waiter登记，不能称已证明阻塞后唤醒。仍缺正式runtime封装、最终资源回收和public completion，不标整体完成。
-- `ONS-003-A`的 COM2 claim 窄切片已由 `device-claim` 在 guest 完成：catalog/scan 找到 locator、INERT child、profile/proposal/receipt/commit、child 通过安装的 PIO cap 写 0x2f8，control revoke 到 TERMINAL_RELEASED；负例（缺 `INSTALL_CAPABILITY`、错 `view_resource_key`）分别命中 process-exit 201/202。证据见 `doc/progress.md`。这不是完整 `ONS-003-A`：Bochs/display/PS2/IRQ 投递未做，host uACPI 原型仍不代表 guest publication。
+- `ONS-003-A`的 COM2 claim 窄切片已由 `device-claim` 在 guest 完成：catalog/scan 找到 locator、INERT child、profile/proposal/receipt/commit、child 通过安装的 PIO cap 写 0x2f8，control revoke 到 TERMINAL_RELEASED；负例（缺 `INSTALL_CAPABILITY`、错 `view_resource_key`）分别命中 process-exit 201/202。证据见 `doc/progress.md`。这不是完整 `ONS-003-A`：Bochs/display 未做（PS/2 的 claim 与 IRQ 投递已另行完成），host uACPI 原型仍不代表 guest publication。
 
 ## 顺序
 
@@ -111,7 +111,7 @@
 - `ONS-003-A`：核实PCI设备`1234:1111`的发现、BAR资源、typed claim、MMIO映射及回收；另查PS/2控制器端口/IRQ如何进入公开资源路径。门禁是每项authority及effect都有现有owner或明确缺口；必须先红：无权claim和范围外映射具体拒绝。发现Kernel缺口进入候选清单，禁止硬编码物理地址或临时后门。
 - `ONS-003-B`：用户态Bochs backend通过当前设备BAR设置固定模式，校验readback、pitch、像素格式及范围，显示色块/渐变/动态计数。门禁是真实QEMU显示观测与边界测试；必须先红：错误范围或不支持模式被显式拒绝。无DMA、GPU加速或通用VGA兼容承诺。
 - `ONS-003-C`：单client display service接收独立应用的帧，不把设备authority交给应用。实施前提出最小buffer契约：owner、提交点、写入权、复用点、限额、退出与失败结果。门禁是动态帧及client退出路径实际验证；必须先红：非法尺寸、重复/失效提交及越预算请求不能损坏服务或越界写。协议未经确认时只做候选和不依赖候选的backend工作。
-- `ONS-003-D`：一个PS/2控制器owner管理共享命令/数据通道，先做键盘解析，再接公开PIO/IRQ。门禁是host序列测试与QEMU按下/释放、命令回复混入、扩展序列、timeout测试；必须先红：截断/非法序列不得产生伪造按键，硬件等待不能无限循环。PS/2资源尚不可授权时，host解析完成只能标为部分完成。
+- `ONS-003-D`：已完成键盘侧的窄切片——一个PS/2控制器owner管理命令/数据通道，键盘事件经endpoint到达独立client，含撤销/重claim生命周期；边界与证据见`doc/ps2-input-tree.md`（`G-INPUT-1`）。鼠标仍归`ONS-005`，dispatcher仍归`ONS-003-E`。门禁是host序列测试与QEMU按下/释放、命令回复混入、扩展序列、timeout测试；必须先红：截断/非法序列不得产生伪造按键，硬件等待不能无限循环。PS/2资源尚不可授权时，host解析完成只能标为部分完成。
 - `ONS-003-E`：input dispatcher汇聚有界设备事件流，display service拥有焦点与应用路由，不能各维护一份焦点authority。实施前确认事件、断线、overflow及状态恢复语义。门禁是测试应用显示按下/释放且慢消费者不拖死无关路径；必须先红：丢失释放/队列溢出不能永久卡键。第一版只有一个授权client，不做桌面快捷键或键盘布局系统。
 
 风险：MMIO缓存属性、设备撤销后的访问、帧buffer读写竞争、控制器回复误判为输入、溢出后状态漂移。显示效果与隔离证据分开；截图不证明authority与回收。硬件生命周期/共享buffer改动按适用规则做fresh-context复审。

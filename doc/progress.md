@@ -482,6 +482,7 @@ close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 PS/2 的两个不连续端口（0x60/0x64）无法用现有 locator 描述。
 需要 Zero 侧 locator 换代（`doc/roadmap/legacy-locator-identity.md`）。
 Kernel 侧的 PS/2 claim backend 与多 PIO 租约已经就绪（Zero `0661592`）。
+（已由下面 ONS-003-E 关闭。）
 
 ## T-LIO-3 完成：locator 换成固件身份
 
@@ -496,3 +497,163 @@ QEMU 的 COM2 是 `PNP0501` / `_UID = 2`。
 证据：`device-claim` guest smoke `main_source=thread-exit`（发布、claim、
 child 通过 PIO cap 访问全部成立）；`pci-window-probe` 全屏渐变无回归
 （1280×800，黑像素 0.000）。
+
+## ONS-003-E 完成：PS/2 claim 与 guest 读取扫描码
+
+`tests/ps2_probe` 在上一轮 publish + catalog 复核之上加 claim：
+root 用 `CLAIM_PROPOSE/COMMIT` 为 INERT child 认领 `0x60`/`0x64` + IRQ 1
+（三个资源 key 11/12/13，profile 内按 key 递增），把两个 PIO cap 与 IRQ cap
+装进 child 表；child 只消费这些 cap，自己初始化 i8042 并轮询状态端口。
+
+- `drivers/ps2/src/controller.c`：新增 `ones_ps2_flush()`，初始化先排空输出
+  缓冲再握手。上一版没有这一步：QMP 早到的按键字节会被当成配置字节读走，
+  后面的 ACK 校验随之失步。host 覆盖了“残留字节被丢弃”与“AUX 残留同样丢弃”。
+- `tests/ps2_probe/src/child.c`：新 child；链接生产 `controller.c` +
+  `ps2_capability.c` + `runtime/src/syscall.c`，镜像 1933 bytes（预算 4096）。
+- `tools/build.py`：`child_extra` 支持把额外 TU 编进 child；`drivers/` 纳入
+  私有 include 闭包（与 `runtime/src` 同级）。
+- Zero 侧（同一轮）：scaffold production runner 增加可选 QMP `send-key` 注入，
+  默认关闭；注入借用 runner 自己那条 QMP session，并在 screendump/quit 前断开。
+
+判据（GCC Debug / QEMU TCG / q35 + Intel IOMMU / SMP1）：
+
+| 变体 | 输入 | 结果 |
+|---|---|---|
+| 正向 | `send-key a`（1s 间隔，每次 5 条 send-key 全被接受） | `main_source=thread-exit`，4/4 次 |
+| 负例 1 | 不注入 | `main_source=process-exit`，`main_status=0x3c`（60：无字节） |
+| 负例 2 | `send-key b` | `main_source=process-exit`，`main_status=0x3e`（62：有字节但非期望 make code） |
+
+`0x3c`/`0x3e` 说明正向那次确实需要注入的按键：没有按键时 child 一个字节都
+读不到，键不对时能读到字节但不匹配。`0x1c` 是 Set 2 下 `a` 的 make code，
+所以这条也证明确实关掉了 translation。
+
+命令：
+
+    python3 tools/export_abi.py --zero ../zero --output out/abi-device-ps2claim --consumer device
+    python3 tools/build.py --abi out/abi-device-ps2claim \
+        --packer ../zero/scripts/pack-root-bundle.py --program ps2-probe \
+        --cc gcc --output out/build-ps2-claim
+    python3 tools/smoke.py --zero ../zero \
+        --kernel ../zero/output/scaffold-results/debug/20261114T123505.220774Z-debug-30139/build-inputs \
+        --firmware /usr/share/ovmf/OVMF.fd --build out/build-ps2-claim \
+        --output out/smoke-ps2-claim-4 --send-keys a --send-key-interval 1 --send-key-limit 20
+
+identity：kernel build-inputs `79663f44…`，EFI `c35d6dcf…`，`root.bnd`
+`d6a3bf49…`，`init.elf` `e13dc792…`，child.bin `02af8856…`（1933 bytes）。证据目录
+`out/smoke-ps2-claim-4/`（正向）、`out/smoke-ps2-nokey/`、`out/smoke-ps2-wrongkey/`
+（两个负例，同一 `root.bnd`）。
+
+未覆盖：IRQ 投递（child 轮询状态端口，`IRQ_ARM/WAIT` 未用）、`decode.c` 在
+guest 的按键事件、退休/换代、真实硬件。
+
+## ONS-003-F 完成：IRQ 投递（ARM → WAIT → DELIVERY → ACK）
+
+child 不再轮询状态端口。初始化 i8042 后（配置字节已打开键盘中断）先
+`ones_ps2_flush()` 排空残留，再 `IRQ_ARM`，然后阻塞在 `IRQ_WAIT`：
+等到投递才 `IRQ_DELIVERY_READ`（校验 `delivery_sequence != 0` 且
+`delivery_identity.high == delivery_sequence`），之后才去数据端口取那一个
+字节；只有取到期望的 make code 才用 `ACK(KEEP_MASKED)` 清 outstanding。
+
+- 关键顺序：**读端口的动作排在 WAIT 返回之后**，所以这一次成功本身就说明
+  收到了一次真实 IRQ 投递，不是“碰巧有字节可读”。
+- `ACK` 的 flags 不能为 0（Kernel 拒绝）：成功路径用 `ACK_KEEP_MASKED`，
+  重试用 `ACK_REARM`。
+- 循环里有两类不致命情形：投递到了但端口没字节（初始化期间被 IOAPIC 锁存的
+  旧边沿，ACK+REARM 继续，上限 8 次）；字节到了但不是期望键（记下后
+  ACK+REARM 继续）。两者都不用“假装成功”收场。
+- root 侧新增两项 install 断言：IRQ cap 的 `operation_rights` 必须等于
+  `IRQ_RIGHT_MASK`（ARM/WAIT/DELIVERY_READ/ACK/MASK 全给），两个 PIO cap 必须
+  等于 `PIO_RIGHT_MASK`。child 要用哪些权限，就在 proposal 里要全。
+
+判据（同一 `root.bnd`，GCC Debug / QEMU TCG / q35 + Intel IOMMU / SMP1）：
+
+| 变体 | 输入 | 结果 |
+|---|---|---|
+| 正向 | `send-key a`（1s 间隔） | `main_source=thread-exit`，3/3 次 |
+| 负例 1 | 不注入 | `main_source=process-exit`，`main_status=0x3c`（60：一次投递都没有） |
+| 负例 2 | `send-key b` | `main_source=process-exit`，`main_status=0x41`（65：有投递但没等到期望按键） |
+
+负例 2 是关键：IRQ 链通、事件也来了，但没有一次带来 `0x1c`，所以“投递到达”
+和“按键正确”是两个独立断言，不是同一件事。
+
+identity：EFI `c35d6dcf…`，`root.bnd` `cf89a3eb…`，child.bin `cd16c8e7…`
+（2380 bytes）。证据目录 `out/smoke-ps2-irq/`（正向）、`out/smoke-ps2-irq-nokey/`、
+`out/smoke-ps2-irq-wrongkey/`。
+
+未覆盖：一投递多字节/coalesce 的实际行为（QEMU 下未制造）、`decode.c` 在 guest
+的按键事件、退休/换代（revoke 时 IRQ 仍 masked）、真实硬件。
+
+## ONS-003-G：扫描码解析接进 guest，中断处理读干缓冲
+
+child 现在把数据端口读到的字节直接喂给生产解析器 `drivers/ps2/src/decode.c`
+（同一次 `child_extra` 链接），判定条件是“同一个键先 press 再 release”，
+`F0` 前缀那次必须 `ACK+REARM` 才等到下一条投递——`ACK_REARM` 从只在错误路径
+变成真实用到的路径。
+
+这一轮抓到一个真问题：**edge IRQ 下，中断处理只读一个字节会让 IRQ 线一直保持高**。
+队列非空 ⇒ 状态端口 OBF 一直置位 ⇒ QEMU 不产生新的上升沿 ⇒ 后续 `ACK+REARM`
+等到的只是超时。表象是 `main_status=0x41`（65，“有投递但配不出 press+release”），
+很容易被误读成“按键没到”。正确形状是一次投递把缓冲读干（有界，本 probe 上限 8
+字节），线才会落下、下一次按键才有新边沿。
+
+另一处语义修正：`ps2_key_byte()` 返回 -1 是“这个字节不在第一消费者支持的键集里”，
+不是协议错误。真实键盘会送来未映射的键，把它当致命会让驱动因为一个 F1 就退出；
+现在计为“无事件”继续等。
+
+判据（同一 `root.bnd`，GCC Debug / QEMU TCG / q35 + Intel IOMMU / SMP1）：
+
+| 变体 | 输入 | 结果 |
+|---|---|---|
+| 正向 | `send-key a`（1s 间隔） | `main_source=thread-exit`，3/3 次 |
+| 负例 1 | 不注入 | `main_source=process-exit`，`main_status=0x3c`（60：一次投递都没有） |
+| 负例 2 | `send-key b` | `main_source=process-exit`，`main_status=0x41`（65：有投递，但没配出 0x1c 的 press+release） |
+
+identity：EFI `c35d6dcf…`，`root.bnd` `0d47ca98…`，child.bin `cb39c3bd…`
+（2699 bytes）。证据目录 `out/smoke-ps2-event/`、`out/smoke-ps2-event-2/`、
+`out/smoke-ps2-event-3/`（正向）、`out/smoke-ps2-event-nokey/`、
+`out/smoke-ps2-event-wrongkey/`（负例）。
+
+收尾只删了注释（不改变代码）：`child.bin`/`root.bnd` 的 SHA-256 与上面一致，
+`out/build-ps2-event/manifest.json` 已按当前源码重建，证据目录也重跑过一遍，
+所以 manifest 里的源码摘要与工作树对得上。
+
+未覆盖：input dispatcher 与按键布局（`ONS-003-E`）、一次投递多事件/
+`coalesced_count` 的实际行为、退休/换代、真实硬件。
+
+## ONS-003-D 完成：键盘事件跨进程（G-INPUT-1 的 T-INPUT-0…5）
+
+需求树：`doc/ps2-input-tree.md`。这一轮把"驱动内部看到按键"变成"另一个进程收到事件"。
+
+- `tests/ps2_probe` 现在是两个 guest 进程：driver 持三个设备 cap + endpoint SEND；
+  client 只持 endpoint RECEIVE。root 建 endpoint（queue_depth 16、inline 16 字节）、
+  给两边各派生一份衰减后的 cap，自己不保留收发权。
+- `drivers/ps2/src/keyboard.{h,c}`：事件记录（sequence/code/flags/dropped）、
+  "客户端以为按着"的 pressed-set、交付失败后的补发路径。发送是非阻塞的：
+  队列满就丢这条并计数，下一次喂字节前先补发 release，所以不会永久卡键。
+- driver 的成功判据在 sink 里：只有 `endpoint_send` 返回 0 才算交付。
+  否则"读到字节但没送到"会假成功。
+- 生命周期负例：claim #1 还持着端口时，第二个 claim 的 commit 得 `-EEXIST`；
+  revoke 到 `TERMINAL_RELEASED` 后重新 claim 成功，再 revoke 一遍同样到 `TERMINAL_RELEASED`。
+
+过程中确认了两条 Kernel 事实（已写进 Zero `doc/status/current_todo.md`）：
+
+1. claim 生命周期绑在 target process 上——driver 进程一退出，端口租约和 IRQ 就被收回。
+   所以"第二个 claimer 抢端口"必须在 driver 还活着（或还没启动）时做；我第一次放在
+   driver 退出之后，结果第二个 claim 直接成功（0x12c = 300，commit 返回 0）。
+2. 复用一个失败提案的 request identity 再 propose 会得 `-EEXIST`；重试用新 identity。
+
+判据（GCC Debug / QEMU TCG / q35 + Intel IOMMU / SMP1，同一 `root.bnd`）：
+
+| 变体 | 结果 |
+|---|---|
+| 正向 `send-key a` | `main_source=thread-exit`（driver 0、client 0），2/2 次 |
+| 红证人（driver 不发事件） | `main_status=0x46`（70：client 一条事件都没收到） |
+| 不注入 | `0x3c`（60：driver 一次投递都没有） |
+| 注入 `b` | `0x41`（65：有投递但没有期望键） |
+
+identity：EFI `c35d6dcf…`，`root.bnd` `d648e046…`，driver.bin `ee3f7d5a…`，
+client.bin `7eea2079…`。证据目录 `out/smoke-ps2-life/`、`out/smoke-ps2-life-2/`
+（正向）、`out/smoke-ps2-red/`（红证人）、`out/smoke-ps2-life-{nokey,wrongkey}/`。
+
+未覆盖：多 client 与焦点（`ONS-003-E`）、鼠标（`ONS-005`）、错位 packet 的 guest 证据
+（QEMU 不给注原始字节，只能 host 证明）、retire/replacement、真机。
