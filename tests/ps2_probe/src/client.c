@@ -10,19 +10,10 @@
 #include <zero/experimental/execution.h>
 
 #include "keyboard.h"
-
-#define CLIENT_BOOT_MAGIC UINT64_C(0x4f4e455350533243) /* "ONESPS2C" */
+#include "probe_boot.h"
 
 #define CLIENT_EVENT_FLAGS \
     (ONES_PS2_EVENT_PRESSED | ONES_PS2_EVENT_SYNTHESIZED)
-
-typedef struct client_bootstrap {
-    uint64_t magic;
-    uint64_t event_handle;
-    uint64_t expected_code;
-    uint64_t wait_budget_ns;
-    uint64_t reserved;
-} client_bootstrap_t;
 
 typedef struct client_receive {
     zero_experimental_endpoint_receive_descriptor_t descriptor;
@@ -44,10 +35,10 @@ static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
 __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
 {
     (void)unused;
-    const volatile client_bootstrap_t *boot =
-        (const volatile client_bootstrap_t *)boot_va;
+    const volatile ps2_probe_client_boot_t *boot =
+        (const volatile ps2_probe_client_boot_t *)boot_va;
     uint64_t status = 40;
-    if (!boot || boot->magic != CLIENT_BOOT_MAGIC || boot->event_handle == 0
+    if (!boot || boot->magic != PS2_PROBE_CLIENT_BOOT_MAGIC || boot->event_handle == 0
             || boot->wait_budget_ns == 0)
         goto finish;
 

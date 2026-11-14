@@ -72,6 +72,9 @@ def main():
     child_extra = []
     extra_children = []
     extra_objects = []
+    # 本程序显式声明的仓内私有头（不是 ABI 输入，也不是任意 tests/ 头）：
+    # probe 的 boot 布局需要 main 与 guest 共用一份定义。
+    declared_private = []
     if args.program == "device-probe":
         sources[2] = ROOT / "tests/device_probe/src/main.c"
     elif args.program == "device-claim":
@@ -87,13 +90,15 @@ def main():
         sources[2] = ROOT / "tests/ps2_probe/src/main.c"
         # child 直接复用生产控制器状态机与 PIO capability 适配层。
         flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        declared_private = [ROOT / "tests/ps2_probe/src/probe_boot.h"]
         child_sources = [ROOT / "tests/ps2_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
-        child_extra = [ROOT / "runtime/src/ps2_capability.c",
+        child_extra = [ROOT / "drivers/ps2/src/ps2_capability.c",
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/decode.c",
             ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/driver.c",
             ROOT / "runtime/src/syscall.c"]
         # 第二个 guest 进程：只持有 endpoint receive cap，证明事件跨进程。
         extra_children = [{
@@ -204,6 +209,8 @@ def main():
             if path.is_relative_to(ROOT / "runtime/src"):
                 continue
             if path.is_relative_to(ROOT / "drivers"):
+                continue
+            if path in [item.resolve() for item in declared_private]:
                 continue
             if path.parent == output and path.name.endswith("_image.h"):
                 continue

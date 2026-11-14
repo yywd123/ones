@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "../../drivers/ps2/src/controller.h"
+#include "controller.h"
 
 /*
  * 把两个已安装的 PIO capability 适配成控制器状态机要的 read/write 回调。

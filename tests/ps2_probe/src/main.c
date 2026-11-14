@@ -26,6 +26,7 @@
 #include "child_image.h"
 #include "client_image.h"
 #include "keyboard.h"
+#include "probe_boot.h"
 #include "ps2_discovery.h"
 #include "uacpi_osl.h"
 
@@ -36,7 +37,6 @@
 #define PARENT_BOOT_VA UINT64_C(0x4b00000)
 #define CHILD_STACK_BYTES (2 * ZERO_PAGE_SIZE)
 
-#define CHILD_BOOT_MAGIC UINT64_C(0x4f4e455350533242) /* "ONESPS2B" */
 #define REQUEST_IDENTITY_LOW UINT64_C(0x4f4e455350533243)
 /* 重新 claim 用新的 request identity：失败过的提案不重复使用同一身份。 */
 #define RECLAIM_IDENTITY_LOW UINT64_C(0x4f4e45535053324c)
@@ -47,7 +47,6 @@
 #define PS2_IRQ_INSTALL_TAG UINT64_C(0x4f4e455350533247)
 #define PS2_STATUS_INSTALL_TAG UINT64_C(0x4f4e455350533248)
 #define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e455350533249)
-#define CLIENT_BOOT_MAGIC UINT64_C(0x4f4e455350533243) /* "ONESPS2C" */
 #define CLIENT_AUDIT_COOKIE UINT64_C(0x4f4e45535053324a)
 #define SPARE_AUDIT_COOKIE UINT64_C(0x4f4e45535053324b)
 /* 事件通道容量：事件按 16 字节 inline 记录传输。 */
@@ -60,25 +59,6 @@
 #define WAIT_BUDGET_NS UINT64_C(25000000000)
 /* client 收事件的预算：与 driver 的投递预算对齐。 */
 #define CLIENT_WAIT_BUDGET_NS UINT64_C(15000000000)
-
-typedef struct child_bootstrap {
-    uint64_t magic;
-    uint64_t data_handle;
-    uint64_t status_handle;
-    uint64_t irq_handle;
-    uint64_t event_handle;
-    uint64_t data_port;
-    uint64_t status_port;
-    uint64_t wait_budget_ns;
-} child_bootstrap_t;
-
-typedef struct client_bootstrap {
-    uint64_t magic;
-    uint64_t event_handle;
-    uint64_t expected_code;
-    uint64_t wait_budget_ns;
-    uint64_t reserved;
-} client_bootstrap_t;
 
 typedef struct ps2_profile {
     zero_experimental_device_profile_header_record_t header;
@@ -860,15 +840,17 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (driver_event < 0 || client_event < 0)
         fail(153, child);
 
-    child_bootstrap_t driver_boot = {
-        .magic = CHILD_BOOT_MAGIC,
-        .data_handle = handles.data_pio,
-        .status_handle = handles.status_pio,
-        .irq_handle = handles.irq,
+    ps2_probe_driver_boot_t driver_boot = {
+        .driver = {
+            .magic = ONES_PS2_DRIVER_BOOT_MAGIC,
+            .data_handle = handles.data_pio,
+            .status_handle = handles.status_pio,
+            .irq_handle = handles.irq,
+            .data_port = 0x60,
+            .status_port = 0x64,
+            .wait_budget_ns = CHILD_IRQ_WAIT_BUDGET_NS,
+        },
         .event_handle = (uint64_t)driver_event,
-        .data_port = 0x60,
-        .status_port = 0x64,
-        .wait_budget_ns = CHILD_IRQ_WAIT_BUDGET_NS,
     };
     launch_plan_t driver_plan = {
         .process = child,
@@ -879,8 +861,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     };
     launch_child(&driver_plan, 160);
 
-    client_bootstrap_t client_boot = {
-        .magic = CLIENT_BOOT_MAGIC,
+    ps2_probe_client_boot_t client_boot = {
+        .magic = PS2_PROBE_CLIENT_BOOT_MAGIC,
         .event_handle = (uint64_t)client_event,
         .expected_code = 0x1c,
         .wait_budget_ns = CLIENT_WAIT_BUDGET_NS,

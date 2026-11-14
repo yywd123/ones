@@ -197,7 +197,11 @@
 
     T-INPUT-0  红证人：client 阻塞 receive，driver 不发事件 → 0x46（70）
     T-INPUT-1  drivers/ps2/src/keyboard.{h,c}：事件记录、pressed-set、补发路径；
-               host 覆盖交付失败/补发/未知键（`tests/test_ps2_keyboard.py`）
+               host 覆盖交付失败/补发/未知键（`tests/test_ps2_keyboard.py`）。
+               驱动进程本体在 drivers/ps2/src/driver.{h,c}：boot 结构、初始化、
+               ARM/WAIT、读干缓冲、ACK 都在模块内，由 client sink/stop 决定何时收尾；
+               probe 的 child 只剩"把 boot 交给驱动 + 事件出口"。PIO→控制器适配层
+               从 runtime/ 移入 drivers/ps2/（PS/2 专用胶水不该占通用运行时）。
     T-INPUT-2  probe 建 endpoint，给 driver 派生 SEND、给 client 派生 RECEIVE；
                driver 每次投递读干缓冲并把事件 inline 送出；client 断言
                press+release → thread-exit（2/2）

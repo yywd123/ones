@@ -657,3 +657,21 @@ client.bin `7eea2079…`。证据目录 `out/smoke-ps2-life/`、`out/smoke-ps2-l
 
 未覆盖：多 client 与焦点（`ONS-003-E`）、鼠标（`ONS-005`）、错位 packet 的 guest 证据
 （QEMU 不给注原始字节，只能 host 证明）、retire/replacement、真机。
+
+## ONS-003-D 收口：驱动进程本体也进 `drivers/ps2`
+
+上一轮只有 controller/decode/keyboard 三个模块在 `drivers/ps2/src`，真正的驱动进程
+（拿 cap → 初始化 → `IRQ_ARM/WAIT` → 读干缓冲 → ACK）还写在 `tests/ps2_probe/src/child.c`。
+
+现在下沉为 `drivers/ps2/src/driver.{h,c}`：
+
+- `ones_ps2_driver_run(boot, client)` 拥有控制器初始化、投递循环、ACK 与全部失败码；
+  何时收尾由 `client->stop()` 决定，事件去向由 `client->sink()` 决定——驱动不认识 endpoint。
+- boot 结构只有一个 owner（driver.h）；probe 侧的 `event_handle` 放在
+  `tests/ps2_probe/src/probe_boot.h`（显式声明的仓内私有头，build.py 用
+  `declared_private` 列出来，不是放宽 include 审计）。
+- `ps2_capability.{h,c}` 从 `runtime/src/` 移进 `drivers/ps2/src/`：它是 PS/2 专用适配层，
+  留在 runtime 会冒充通用运行时。
+
+判据：正向 `main_source=thread-exit`；不注入 `0x3c`（与重构前同码）。child 映像
+3437 B（仍 < 4096）。证据目录 `out/smoke-ps2-driver/`、`out/smoke-ps2-driver-nokey/`。

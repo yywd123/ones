@@ -125,10 +125,10 @@ int main(void)
                     compiled = subprocess.run(
                         [compiler, "-std=gnu2x", "-O1", "-Wall", "-Wextra",
                          "-Werror",
-                         "-I" + str(ROOT / "runtime/src"),
+                         "-I" + str(ROOT / "drivers/ps2/src"),
                          "-I" + str(ROOT / "out/abi-device/include"),
                          str(root / "harness.c"),
-                         str(ROOT / "runtime/src/ps2_capability.c"),
+                         str(ROOT / "drivers/ps2/src/ps2_capability.c"),
                          "-o", str(binary)],
                         capture_output=True, text=True)
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)
