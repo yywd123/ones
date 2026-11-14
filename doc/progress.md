@@ -482,3 +482,17 @@ close-with-mapping、catalog close 吊销、256 MiB 全窗口映射、第二个
 PS/2 的两个不连续端口（0x60/0x64）无法用现有 locator 描述。
 需要 Zero 侧 locator 换代（`doc/roadmap/legacy-locator-identity.md`）。
 Kernel 侧的 PS/2 claim backend 与多 PIO 租约已经就绪（Zero `0661592`）。
+
+## T-LIO-3 完成：locator 换成固件身份
+
+Zero 侧新增 `FIRMWARE_DEVICE` locator（`_HID` 8 字节 ASCII + `_UID` +
+"是否声明过 `_UID`" 位），删除 `LEGACY_IO`。端口、MMIO、IRQ 只出现在
+resources 里，不再参与设备身份。
+
+ones 侧同一次迁移：`device_probe`、`device_claim_probe`、`publish_probe`
+改用固件身份发布；`firmware_devices` 的 producer 从真实 DSDT 读 `_UID`，
+QEMU 的 COM2 是 `PNP0501` / `_UID = 2`。
+
+证据：`device-claim` guest smoke `main_source=thread-exit`（发布、claim、
+child 通过 PIO cap 访问全部成立）；`pci-window-probe` 全屏渐变无回归
+（1280×800，黑像素 0.000）。

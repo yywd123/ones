@@ -105,8 +105,8 @@ static int inspect_view(uint64_t view, uint64_t *out_pio, uint64_t *out_irq) {
     unsigned irq_resources = 0;
     unsigned pio_details = 0;
     uint16_t locator_kind = 0;
-    uint64_t locator_base = 0;
-    uint64_t locator_length = 0;
+    uint64_t locator_hid = 0;
+    uint32_t locator_uid = 0;
     uint64_t pio_key = 0;
     uint64_t irq_key = 0;
     uint64_t pio_detail_key = 0;
@@ -150,9 +150,11 @@ static int inspect_view(uint64_t view, uint64_t *out_pio, uint64_t *out_irq) {
             zero_experimental_device_locator_record_t *locator =
                 (zero_experimental_device_locator_record_t *)record;
             locator_kind = locator->kind;
-            locator_base = locator->legacy_base;
-            locator_length = locator->legacy_length;
-            if (locator->kind == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO
+            locator_hid = locator->firmware_hid;
+            locator_uid = locator->firmware_uid;
+            /* 固件身份的设备只能由 provider 担保，Kernel 读不了 _CRS。 */
+            if (locator->kind
+                    == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE
                 && locator->evidence
                     != ZERO_EXPERIMENTAL_DEVICE_LOCATOR_EVIDENCE_PROVIDER_ATTESTED)
                 return -1;
@@ -169,8 +171,11 @@ static int inspect_view(uint64_t view, uint64_t *out_pio, uint64_t *out_irq) {
         cursor += (uint32_t)span;
     }
     if (summaries != 1 || locators != 1) return -1;
-    int com2 = locator_kind == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO
-        && locator_base == COM2_BASE && locator_length == COM2_LENGTH;
+    int com2 = locator_kind
+            == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE
+        && locator_hid == ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_HID(
+            'P', 'N', 'P', '0', '5', '0', '1', 0)
+        && locator_uid == 2;
     if (!com2) return 0;
     if (pio_resources != 1 || irq_resources != 1 || pio_details != 1
         || pio_detail_key != pio_key)
@@ -356,9 +361,13 @@ static void publish_com2(uint64_t catalog, uint64_t io_base,
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_LOW;
     request.class_identity.high
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
-    request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
-    request.locator.legacy_base = io_base;
-    request.locator.legacy_length = io_length;
+    request.locator.kind
+        = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE;
+    request.locator.firmware_hid = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_HID(
+        'P', 'N', 'P', '0', '5', '0', '1', 0);
+    request.locator.firmware_uid = 2;
+    request.locator.firmware_flags
+        = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_FLAG_UID_DECLARED;
     request.property_count = 1;
     request.properties[0].namespace_id
         = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;

@@ -29,9 +29,13 @@ static void publish_com2(uint64_t catalog) {
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_LOW;
     request.class_identity.high
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
-    request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
-    request.locator.legacy_base = 0x2f8;
-    request.locator.legacy_length = 8;
+    request.locator.kind
+        = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE;
+    request.locator.firmware_hid = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_HID(
+        'P', 'N', 'P', '0', '5', '0', '1', 0);
+    request.locator.firmware_uid = 2;
+    request.locator.firmware_flags
+        = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_FLAG_UID_DECLARED;
     request.property_count = 1;
     request.properties[0].namespace_id
         = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;
@@ -164,8 +168,11 @@ void ones_init(void) {
         if (!have_summary) finish(111);
         if (resource_records != expected_resources) finish(112);
         if (locator_records != 1) finish(115);
-        int is_com2 = view_locator.kind == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO
-            && view_locator.legacy_base == 0x2f8 && view_locator.legacy_length == 8;
+        int is_com2 = view_locator.kind
+                == ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE
+            && view_locator.firmware_hid == ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_HID(
+                'P', 'N', 'P', '0', '5', '0', '1', 0)
+            && view_locator.firmware_uid == 2;
         if (is_com2) {
             if (com2_seen) finish(116);
             com2_seen = 1;

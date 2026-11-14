@@ -122,12 +122,13 @@ int ones_produce_com2(char *out, size_t capacity) {
 	if(found.io_base != 0x2f8 || found.io_length != 8 || found.irq != 3)
 		return -8;
 	int written = snprintf(out, capacity,
-		"{\"locator\":{\"kind\":\"LEGACY_IO\",\"base\":%llu,\"length\":%llu},"
+		"{\"locator\":{\"kind\":\"FIRMWARE_DEVICE\",\"hid\":\"PNP0501\","
+		"\"uid\":%u,\"uid_declared\":%u},"
 		"\"class\":\"16550\",\"instance\":\"COM2\","
 		"\"pio\":{\"base\":%llu,\"length\":%llu},"
 		"\"irq\":{\"line\":%llu,\"trigger\":%u,\"polarity\":%u}}\n",
-		(unsigned long long)found.io_base,
-		(unsigned long long)found.io_length,
+		(unsigned)uid,
+		1u, /* QEMU DSDT 为 COM2 显式声明 _UID */
 		(unsigned long long)found.io_base,
 		(unsigned long long)found.io_length,
 		(unsigned long long)found.irq,

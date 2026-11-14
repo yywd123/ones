@@ -1,6 +1,6 @@
 /*
  * ones publish probe：用公开 PUBLISH ABI 发布一个不在 Kernel 静态 profile
- * 中的 LEGACY_IO locator，并验证重复发布得到 -EEXIST。
+ * 中的固件身份 locator，并验证重复发布得到 -EEXIST。
  * 不 claim、不触碰硬件；COM1 locator 仅作为 catalog 测试键。
  */
 #include <stdint.h>
@@ -37,9 +37,13 @@ void ones_init(void) {
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_LOW;
     request.class_identity.high
         = ZERO_EXPERIMENTAL_DEVICE_CLASS_LEGACY_UART_16550_HIGH;
-    request.locator.kind = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_LEGACY_IO;
-    request.locator.legacy_base = 0x3f8;
-    request.locator.legacy_length = 8;
+    request.locator.kind
+        = ZERO_EXPERIMENTAL_DEVICE_LOCATOR_KIND_FIRMWARE_DEVICE;
+    request.locator.firmware_hid = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_HID(
+        'P', 'N', 'P', '0', '5', '0', '1', 0);
+    request.locator.firmware_uid = 0;
+    request.locator.firmware_flags
+        = ZERO_EXPERIMENTAL_DEVICE_FIRMWARE_FLAG_UID_DECLARED;
     request.property_count = 1;
     request.properties[0].namespace_id
         = ZERO_EXPERIMENTAL_DEVICE_PROPERTY_NAMESPACE_PLATFORM;
