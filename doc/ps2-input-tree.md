@@ -21,6 +21,9 @@
 
     父：G-INPUT-1
     状态：PROPOSED（Zero 侧已成立，本仓需要 guest 证据）
+    方向变更候选：claim 这条授权形状将被"范围 grant"取代（`zero:doc/roadmap/kernel-resource-arbitration.md`，
+          2026-11-15 方向确认）。需求本身不变——端口只能有一个 owner、不能靠加宽范围取得——
+          但实现形状从"claim 持有两段 PIO"变成"同一 grant 覆盖 0x60/0x64"。
     验收：一个 claim 同时持有 0x60 与 0x64；第二个 claimer 请求相同端口返回 -EEXIST；
           端口 authority 不能靠加宽范围取得（0x61..0x63 不得进入 authority）。
     证据：Zero `pio_lease_test.c`（host）；本仓待加 guest 负例（T-INPUT-3）。
@@ -97,8 +100,10 @@
   Kernel 只保留端口独占、IRQ route/mask/delivery 和 receipt 状态机。
 - `C-INPUT-2` 事件只走公开 ABI（`PIO_READ/WRITE`、`IRQ_ARM/WAIT/DELIVERY_READ/ACK`、
   `endpoint_send/receive`）；`SYSCALL_DEBUG_WRITE`、dump、私有符号不得作为数据通道。
-- `C-INPUT-3` 设备身份是固件 HID/UID + `PROVIDER_ATTESTED`，不从端口范围派生；
-  端口只是 resources。
+- `C-INPUT-3` 设备身份不从端口范围派生；端口只是 resources。
+  ~~实现形状：固件 HID/UID + `PROVIDER_ATTESTED`~~ —— 该形状已作废（2026-11-15）：身份来自
+  驱动对设备的探测与它向 `registry` 的报告，固件 HID 只是其中一个输入，内核不再持有设备身份
+  （`zero:doc/roadmap/kernel-resource-arbitration.md`）。
 - `C-INPUT-4` 驱动不在中断/投递路径上做无界工作：每次投递的读字节数、每次唤醒的
   事件数都有上限。
 - `C-INPUT-5` 队列溢出不能靠"client 永远来得及时"来避免；溢出路径必须在 host 测试里可构造。

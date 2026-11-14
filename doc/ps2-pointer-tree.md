@@ -11,6 +11,13 @@ Zero 侧的设备 authority 正文归 `zero:doc/roadmap/device-authority.md` 与
 用户态能把 PS/2 指针当作第二个输入源使用：键鼠由**同一个控制器 owner** 服务，
 指针事件与键盘事件走同一条有界通道到达客户端；指针的错位/溢出/断连不会产生失控位移或永久按下。
 
+## 状态（2026-11-15）
+
+整棵树基于旧授权模型（claim + 设备类别）。方向已改为"内核只做资源仲裁、设备描述归用户态
+`registry`"（`zero:doc/roadmap/kernel-resource-arbitration.md`，全迁移）。下面的 `R-PTR-*`
+需求与验收判据仍然有效，但 `C-PTR-*`/`D-IN-*` 里所有 claim 形状的结论作废，待新模型落地后
+重述。鼠标切片暂停。
+
 ## 需求
 
 ### R-PTR-1 控制器通道仍只有一个 owner
@@ -107,6 +114,12 @@ Zero 侧的设备 authority 正文归 `zero:doc/roadmap/device-authority.md` 与
 推荐 A：安全属性（通道独占）已由 `pio_lease` 保证；"同一进程"是组合规则，写在 root 侧即可。
 B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本。
 
+~~结论（2026-11-15）：取 A~~ —— **已被取代**。维护者在同一天指出：Kernel 不应理解设备类别，
+方向改为"内核只做资源仲裁，设备描述与匹配归用户态注册表，范围授权用 cap 表达"
+（`zero:doc/roadmap/kernel-resource-arbitration.md`，`PROPOSED`）。因此 A/B/C 三个候选
+连同"一个 claim 只能持一个 IRQ"这个问题整体作废：内核那时只仲裁"0x60/0x64 归谁、IRQ12 归谁"，
+键鼠共主就是两次 grant 派生，不需要设备级规则。鼠标切片暂停，等该裁决确认。
+
 ### D-IN-2 两路 IRQ 的等待形状
 
 | 候选 | 上游 | 下游义务 | 代价 | 撤回条件 |
@@ -117,6 +130,8 @@ B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本�
 
 推荐 a。注意 b 的"未来消费者"论证不成立：`ONS-003-E` 的 dispatcher 等的是 **endpoint readable**
 （waitset 已支持），不会直接持 IRQ。唯一会想要 b 的是驱动自己，而驱动可以用两个线程。
+
+**结论（2026-11-15 维护者按计划放行）**：取 a；waitset 不加 IRQ source。
 
 ### D-IN-3 事件记录是否设备中立
 

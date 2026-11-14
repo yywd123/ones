@@ -693,3 +693,12 @@ client.bin `7eea2079…`。证据目录 `out/smoke-ps2-life/`、`out/smoke-ps2-l
 QEMU q35 的事实：`PNP0F13` 存在，`IRQ 12` 为 edge/high，**没有** PIO 窗口。
 证据：`out/smoke-ptr0/`（不注入跑到 driver 的 `0x3c`，说明 160..163 均未触发）、
 `out/smoke-ptr0-key/`（`main_source=thread-exit`）。
+
+## ONS-005-B（已撤回）静态需求声明
+
+做过一版：`drivers/ps2/member.toml` + `tools/member_manifest.py` 生成启动者用的常量表，launcher 按表
+派发并与固件发现结果交叉校验（红证人 121）。**已整体撤掉**：按"内核只做资源仲裁、设备描述归用户态
+注册表"的方向，资源值是平台事实、身份是驱动探测结果，静态表是第二份真相来源；交叉校验之所以存在，
+正是因为同一份事实写了两遍。多型号/多实例也更适合运行时报告。
+
+保留的结论：驱动的可分发单元形态是"入口 + 运行时需求请求"，不是"入口 + 静态资源表"。
