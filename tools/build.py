@@ -69,6 +69,9 @@ def main():
                   "-Os", "-ffunction-sections", "-fdata-sections",
                   "-DONES_UACPI=1"]
     child_sources = []
+    child_extra = []
+    extra_children = []
+    extra_objects = []
     if args.program == "device-probe":
         sources[2] = ROOT / "tests/device_probe/src/main.c"
     elif args.program == "device-claim":
@@ -82,6 +85,24 @@ def main():
         sources[2] = ROOT / "tests/publish_probe/src/main.c"
     elif args.program == "ps2-probe":
         sources[2] = ROOT / "tests/ps2_probe/src/main.c"
+        # child 直接复用生产控制器状态机与 PIO capability 适配层。
+        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        child_sources = [ROOT / "tests/ps2_probe/src/child.c",
+            ROOT / "tests/process_probe/src/child.ld",
+            ROOT / "tests/process_probe/src/start.S"]
+        child_extra = [ROOT / "runtime/src/ps2_capability.c",
+            ROOT / "drivers/ps2/src/controller.c",
+            ROOT / "drivers/ps2/src/decode.c",
+            ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "runtime/src/syscall.c"]
+        # 第二个 guest 进程：只持有 endpoint receive cap，证明事件跨进程。
+        extra_children = [{
+            "name": "client",
+            "sources": [ROOT / "tests/ps2_probe/src/client.c",
+                ROOT / "tests/process_probe/src/child.ld",
+                ROOT / "tests/process_probe/src/start.S"],
+            "extra": [ROOT / "runtime/src/syscall.c"],
+        }]
     elif args.program == "pci-window-probe":
         sources[2] = ROOT / "tests/pci_window_probe/src/main.c"
         child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
@@ -96,19 +117,45 @@ def main():
             if args.peer_waiter:
                 flags += ["-DONES_PEER_DEATH_WAITER=1"]
 
+    children = []
     if child_sources:
+        children.append({"name": "child", "sources": child_sources,
+                         "extra": child_extra})
+    children += extra_children
+
+    if children:
         with (output / "child-build.log").open("w") as log:
-            for command in ([args.cc, *flags, "-c", str(child_sources[0]), "-o", str(output / "child.o")],
-                [args.cc, *flags, "-c", str(child_sources[2]), "-o", str(output / "child-start.o")],
-                ["ld", "-nostdlib", "-z", "noexecstack", "-T", str(child_sources[1]), "-o", str(output / "child.elf"),
-                    str(output / "child-start.o"), str(output / "child.o")],
-                ["objcopy", "-O", "binary", str(output / "child.elf"), str(output / "child.bin")]):
-                subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=60)
-        data = (output / "child.bin").read_bytes()
-        if not 0 < len(data) <= 4096:
-            raise ValueError("child image exceeds probe budget")
-        (output / "child_image.h").write_text("static const unsigned char child_image[] = {"
-            + ",".join(str(byte) for byte in data) + "};\n")
+            for child in children:
+                name, sources_c, extra = child["name"], child["sources"], child["extra"]
+                extra_objects_c = [output / (name + "-" + Path(source).stem + ".o")
+                                   for source in extra]
+                commands = [
+                    [args.cc, *flags, "-c", str(sources_c[0]), "-o",
+                     str(output / (name + ".o"))],
+                    [args.cc, *flags, "-c", str(sources_c[2]), "-o",
+                     str(output / (name + "-start.o"))]]
+                commands += [[args.cc, *flags, "-c", str(source), "-o", str(object)]
+                             for source, object in zip(extra, extra_objects_c)]
+                commands += [
+                    ["ld", "-nostdlib", "-z", "noexecstack", "-T", str(sources_c[1]),
+                     "-o", str(output / (name + ".elf")),
+                     str(output / (name + "-start.o")), str(output / (name + ".o")),
+                     *map(str, extra_objects_c)],
+                    ["objcopy", "-O", "binary", str(output / (name + ".elf")),
+                     str(output / (name + ".bin"))]]
+                for command in commands:
+                    subprocess.run(command, check=True, stdout=log,
+                                   stderr=subprocess.STDOUT, timeout=60)
+                data = (output / (name + ".bin")).read_bytes()
+                if not 0 < len(data) <= 4096:
+                    raise ValueError(f"{name} image exceeds probe budget")
+                header = "child_image.h" if name == "child" else f"{name}_image.h"
+                symbol = "child_image" if name == "child" else f"{name}_image"
+                (output / header).write_text(
+                    f"static const unsigned char {symbol}[] = {{"
+                    + ",".join(str(byte) for byte in data) + "};\n")
+                child["objects"] = [output / (name + ".o"), output / (name + "-start.o")]
+                child["extra_objects"] = extra_objects_c
         flags += ["-I" + str(output)]
         if args.bad_rights:
             flags += ["-DONES_BAD_RIGHTS=1"]
@@ -138,9 +185,10 @@ def main():
             subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=60)
     # compiler .d文件核实际项目include闭包，不依赖命令行表面上只有一个-I。
     dependency_pairs = list(zip(objects, sources))
-    if child_sources:
-        dependency_pairs.append((output / "child.o", child_sources[0]))
-        dependency_pairs.append((output / "child-start.o", child_sources[2]))
+    for child in children:
+        dependency_pairs.append((child["objects"][0], child["sources"][0]))
+        dependency_pairs.append((child["objects"][1], child["sources"][2]))
+        dependency_pairs += list(zip(child["extra_objects"], child["extra"]))
     used_abi_headers = set()
     for obj, source in dependency_pairs:
         dependencies = obj.with_suffix(".d").read_text().replace("\\\n", " ").split(":", 1)[1].split()
@@ -155,7 +203,9 @@ def main():
                 continue
             if path.is_relative_to(ROOT / "runtime/src"):
                 continue
-            if child_sources and path == output / "child_image.h":
+            if path.is_relative_to(ROOT / "drivers"):
+                continue
+            if path.parent == output and path.name.endswith("_image.h"):
                 continue
             # 编译器的标准C头是toolchain输入，不是Zero私有头。
             if path.is_relative_to("/usr"):
@@ -165,7 +215,9 @@ def main():
     if undeclared:
         raise ValueError("undeclared ABI snapshot header: " + ", ".join(undeclared))
     record = {"abi_manifest_sha256": sha(abi / "manifest.json"),
-              "sources": {str(p.relative_to(ROOT)): sha(p) for p in sources + [linker] + child_sources},
+              "sources": {str(p.relative_to(ROOT)): sha(p) for p in
+                          sources + [linker]
+                          + [item for child in children for item in child["sources"] + child["extra"]]},
               "program": args.program, "bad_expectation": args.bad_expectation,
               "bad_rights": args.bad_rights, "peer_death": args.peer_death,
               "bad_peer_death": args.bad_peer_death,
@@ -176,8 +228,8 @@ def main():
                          "abi_h_sha256": sha(packer.parent.parent / "include/zero/abi.h")},
               "compiler": subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
               "artifacts": {"init.elf": sha(elf), "root.bnd": sha(bundle)}}
-    if child_sources:
-        record["artifacts"]["child.bin"] = sha(output / "child.bin")
+    for child in children:
+        record["artifacts"][child["name"] + ".bin"] = sha(output / (child["name"] + ".bin"))
     (output / "manifest.json").write_text(json.dumps(record, indent=2) + "\n")
     print("ones build:", bundle)
 

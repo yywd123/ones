@@ -62,7 +62,16 @@ typedef struct ones_ps2_controller {
 } ones_ps2_controller_t;
 
 /*
- * 初始化：关闭 translation、关闭 AUX 转发、验证 scan set 为 2、使能扫描。
+ * 排空控制器输出缓冲。初始化前必须先做：驱动还没有按键消费者，
+ * 上电或前一代 boot loader 可能留下数据；握手期间读到的第一个字节
+ * 若其实是残留扫描码，配置字节/ACK 校验就会失步。
+ * 返回 0 表示缓冲已空；负值表示状态端口读取失败或排空预算用尽。
+ */
+int ones_ps2_flush(ones_ps2_controller_t *controller);
+
+/*
+ * 初始化：排空残留、关闭 translation、关闭 AUX 转发、验证 scan set 为 2、
+ * 使能扫描。
  * 返回 0 成功；负值表示具体失败，调用者不得继续把字节送进解析器。
  */
 int ones_ps2_controller_init(ones_ps2_controller_t *controller,

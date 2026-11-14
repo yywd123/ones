@@ -22,6 +22,10 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "out/smoke")
     parser.add_argument("--screendump", type=Path, default=None,
                         help="root 终止前抓一帧 framebuffer（PPM）")
+    parser.add_argument("--send-keys", default=None,
+                        help="按间隔注入 QMP send-key 的 qcode 列表，逗号分隔")
+    parser.add_argument("--send-key-interval", type=float, default=1.0)
+    parser.add_argument("--send-key-limit", type=int, default=20)
     args = parser.parse_args()
     zero, kernel = args.zero.resolve(), args.kernel.resolve()
     build, output = args.build.resolve(), args.output.resolve()
@@ -49,6 +53,10 @@ def main():
         target = args.screendump if args.screendump.is_absolute() \
             else output / args.screendump
         environment["ZERO_QEMU_SCREENDUMP"] = str(target)
+    if args.send_keys:
+        environment["ZERO_QEMU_SEND_KEYS"] = args.send_keys
+        environment["ZERO_QEMU_SEND_KEY_INTERVAL"] = str(args.send_key_interval)
+        environment["ZERO_QEMU_SEND_KEY_LIMIT"] = str(args.send_key_limit)
     command = [sys.executable, str(runner), "--qemu-path", "qemu-system-x86_64",
                str(args.firmware.resolve()), str(efi), sha(efi), "generic"]
     with (output / "run.log").open("w") as log:

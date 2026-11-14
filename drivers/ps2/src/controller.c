@@ -62,6 +62,28 @@ static int send_device_command(ones_ps2_controller_t *controller, uint8_t value)
     return reply == ONES_PS2_DEV_ACK ? 0 : -5;
 }
 
+int ones_ps2_flush(ones_ps2_controller_t *controller)
+{
+    if (!controller || !controller->io || !controller->io->read)
+        return -1;
+    const ones_ps2_io_ops_t *io = controller->io;
+    for (unsigned i = 0; i < ONES_PS2_SPIN_BUDGET; i++) {
+        uint8_t status = 0;
+        if (io->read(ONES_PS2_STATUS_PORT, &status, io->context) != 0)
+            return -2;
+        if (!(status & ONES_PS2_STATUS_OUTPUT_FULL))
+            return 0;
+        /*
+         * AUX 字节也读走：鼠标数据不属于键盘，留在缓冲里同样会让下一次
+         * 握手读错字节。丢弃而不是交给任何人。
+         */
+        uint8_t discarded = 0;
+        if (io->read(ONES_PS2_DATA_PORT, &discarded, io->context) != 0)
+            return -3;
+    }
+    return -4;
+}
+
 int ones_ps2_controller_init(ones_ps2_controller_t *controller,
         const ones_ps2_io_ops_t *io)
 {
@@ -72,42 +94,46 @@ int ones_ps2_controller_init(ones_ps2_controller_t *controller,
         .scan_set = 2,
     };
 
+    /* 先排空：握手期间读到的字节必须真的是命令回复。 */
+    if (ones_ps2_flush(controller) != 0)
+        return -2;
+
     /* 关闭 AUX 转发：键盘字节与鼠标字节共用数据端口，先隔离出来。 */
     if (controller_write(io, ONES_PS2_STATUS_PORT,
             ONES_PS2_CMD_DISABLE_AUX) != 0)
-        return -2;
+        return -3;
 
     /* 读配置字节，关闭 translation（Set 2 直通），打开键盘中断。 */
     if (controller_write(io, ONES_PS2_STATUS_PORT,
             ONES_PS2_CMD_READ_CONFIG) != 0)
-        return -3;
+        return -4;
     uint8_t config = 0;
     if (read_data_byte(io, &config) != 0)
-        return -4;
+        return -5;
     config &= (uint8_t)~ONES_PS2_CONFIG_TRANSLATION;
     config &= (uint8_t)~ONES_PS2_CONFIG_AUX_IRQ;
     config |= ONES_PS2_CONFIG_KBD_IRQ;
     if (controller_write(io, ONES_PS2_STATUS_PORT,
             ONES_PS2_CMD_WRITE_CONFIG) != 0)
-        return -5;
-    if (controller_write(io, ONES_PS2_DATA_PORT, config) != 0)
         return -6;
+    if (controller_write(io, ONES_PS2_DATA_PORT, config) != 0)
+        return -7;
     controller->config = config;
 
     /* 显式设定 Set 2，再读回确认：不假设控制器默认值。 */
     if (controller_write(io, ONES_PS2_DATA_PORT,
             ONES_PS2_DEV_SET_SCAN_SET) != 0)
-        return -7;
+        return -8;
     uint8_t ack = 0;
     if (read_data_byte(io, &ack) != 0 || ack != ONES_PS2_DEV_ACK)
-        return -8;
-    if (controller_write(io, ONES_PS2_DATA_PORT, 2) != 0)
         return -9;
-    if (read_data_byte(io, &ack) != 0 || ack != ONES_PS2_DEV_ACK)
+    if (controller_write(io, ONES_PS2_DATA_PORT, 2) != 0)
         return -10;
+    if (read_data_byte(io, &ack) != 0 || ack != ONES_PS2_DEV_ACK)
+        return -11;
 
     if (send_device_command(controller, ONES_PS2_DEV_ENABLE_SCANNING) != 0)
-        return -11;
+        return -12;
     return 0;
 }
 

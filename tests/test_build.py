@@ -81,7 +81,7 @@ class BuildBoundaryTests(unittest.TestCase):
             # 只修改临时clone的gate，证明该证人确实依赖child TU审计。
             script = root / "tools/build.py"
             script.write_text(script.read_text().replace(
-                'dependency_pairs.append((output / "child.o", child_sources[0]))',
+                'dependency_pairs.append((child["objects"][0], child["sources"][0]))',
                 'pass  # mutation: omit child audit'))
             mutant = subprocess.run([sys.executable, str(script),
                 "--abi", str(ROOT / "out/abi-process"), "--packer", PACKER,

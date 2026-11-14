@@ -69,6 +69,8 @@ static int fake_write(uint16_t port, uint8_t value, void *context)
             fake->reply = ONES_PS2_CONFIG_TRANSLATION
                 | ONES_PS2_CONFIG_AUX_IRQ;
             fake->has_reply = 1;
+            /* 命令回复一律是键盘路径的字节，不带 AUX 标记。 */
+            fake->aux = 0;
         }
         return 0;
     }
@@ -77,12 +79,15 @@ static int fake_write(uint16_t port, uint8_t value, void *context)
         if (value == ONES_PS2_DEV_SET_SCAN_SET) {
             fake->reply = ONES_PS2_DEV_ACK;
             fake->has_reply = 1;
+            fake->aux = 0;
         } else if (value == 2) {
             fake->reply = ONES_PS2_DEV_ACK;
             fake->has_reply = 1;
+            fake->aux = 0;
         } else if (value == ONES_PS2_DEV_ENABLE_SCANNING) {
             fake->reply = ONES_PS2_DEV_ACK;
             fake->has_reply = 1;
+            fake->aux = 0;
         }
         return 0;
     }
@@ -134,6 +139,36 @@ int main(void)
         .read = fake_read, .write = fake_write, .context = &stuck,
     };
     assert(ones_ps2_controller_init(&controller, &stuck_io) != 0);
+
+    /*
+     * 7. 残留字节必须在握手前排空，否则被当成配置字节读走、ACK 校验失步。
+     *    config == 0x01 证明配置字节来自命令回复（0x42 清位后），不是 0x1c。
+     */
+    fake_port_t stale = {0};
+    stale.reply = 0x1c;
+    stale.has_reply = 1;
+    ones_ps2_io_ops_t stale_io = {
+        .read = fake_read, .write = fake_write, .context = &stale,
+    };
+    ones_ps2_controller_t drained = { .io = &stale_io };
+    assert(ones_ps2_flush(&drained) == 0);
+    assert(stale.reads == 1 && stale.has_reply == 0);
+    assert(ones_ps2_controller_init(&controller, &stale_io) == 0);
+    assert(controller.config == ONES_PS2_CONFIG_KBD_IRQ);
+
+    /* 8. AUX 残留同样要丢掉：鼠标数据留在缓冲里也会让握手读错字节。 */
+    fake_port_t aux_stale = {0};
+    aux_stale.reply = 0x1c;
+    aux_stale.has_reply = 1;
+    aux_stale.aux = 1;
+    ones_ps2_io_ops_t aux_stale_io = {
+        .read = fake_read, .write = fake_write, .context = &aux_stale,
+    };
+    ones_ps2_controller_t aux_drained = { .io = &aux_stale_io };
+    assert(ones_ps2_flush(&aux_drained) == 0);
+    assert(aux_stale.reads == 1 && aux_stale.has_reply == 0);
+    assert(ones_ps2_controller_init(&controller, &aux_stale_io) == 0);
+    assert(controller.config == ONES_PS2_CONFIG_KBD_IRQ);
     return 0;
 }
 '''
