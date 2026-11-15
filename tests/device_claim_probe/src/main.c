@@ -247,7 +247,11 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     };
     long describe = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_DESCRIBE,
                            (uint64_t)grant, (uint64_t)&description, 0, 0, 0, 0);
-    if (describe != -SYSCALL_EKEYREVOKED) fail(125, child);
+    if (describe != -SYSCALL_EKEYREVOKED) {
+        /* 0x2xx 表示"没报错但也没失效"，0x3xx 携带实际错误码。 */
+        if (describe < 0) fail(0x300 + (uint64_t)(-describe), child);
+        fail(0x200 + (uint64_t)describe, child);
+    }
 
     if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)space, 0, 0, 0, 0, 0))
