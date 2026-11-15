@@ -16,6 +16,7 @@ IPC_HEADERS = PROCESS_HEADERS + ("zero/experimental/endpoint.h",)
 DEVICE_HEADERS = PROCESS_HEADERS + ("zero/experimental/device.h",
     "zero/experimental/endpoint.h",
     "zero/experimental/firmware_window.h", "zero/experimental/pci_window.h",
+    "zero/experimental/resource_grant.h",
     "zero/runtime.h", "zero/experimental/debug.h")
 
 def digest(data):
