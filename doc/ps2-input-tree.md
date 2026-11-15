@@ -21,9 +21,9 @@
 
     父：G-INPUT-1
     状态：PROPOSED（Zero 侧已成立，本仓需要 guest 证据）
-    方向变更候选：claim 这条授权形状将被"范围 grant"取代（`zero:doc/roadmap/kernel-resource-arbitration.md`，
+    方向变更候选：claim 这条授权形状将被"范围 resource grant"取代（`zero:doc/roadmap/kernel-resource-arbitration.md`，
           2026-11-15 方向确认）。需求本身不变——端口只能有一个 owner、不能靠加宽范围取得——
-          但实现形状从"claim 持有两段 PIO"变成"同一 grant 覆盖 0x60/0x64"。
+          但实现形状从"claim 持有两段 PIO"变成"同一 resource grant 覆盖 0x60/0x64"。
     验收：一个 claim 同时持有 0x60 与 0x64；第二个 claimer 请求相同端口返回 -EEXIST；
           端口 authority 不能靠加宽范围取得（0x61..0x63 不得进入 authority）。
     证据：Zero `pio_lease_test.c`（host）；本仓待加 guest 负例（T-INPUT-3）。

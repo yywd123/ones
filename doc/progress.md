@@ -716,13 +716,13 @@ QEMU q35 的事实：`PNP0F13` 存在，`IRQ 12` 为 edge/high，**没有** PIO 
 第二个驱动 `EBUSY`、错会话解绑 `EPERM`、设备消失后不可绑定、重新发现清绑定）。
 先红证人：把 `ones_entry_bind` 的代际比较改成恒不成立后，该测试 2 例失败；改回即绿。
 
-契约正文在 zero `doc/roadmap/device-registry-record.md`；grant 侧在
-`doc/roadmap/hardware-grant-contract.md`。**未接入 guest**，也还没有服务进程承载这张表。
+契约正文在 zero `doc/roadmap/device-registry-record.md`；resource grant 侧在
+`doc/roadmap/resource-grant-contract.md`。**未接入 guest**，也还没有服务进程承载这张表。
 
-## ONS-006-B 硬件 grant 契约（提案）
+## ONS-006-B 硬件 resource grant 契约（提案）
 
-写了 grant 的记录/派生/撤销后置条件：子集、权利衰减、同父不重叠、形状良构；撤销必须
-mask/拆路/撤映射并让子 grant 持有者观察到终止。写明与 `pio_lease`、`prepare_isa_irq`、
+写了 resource grant 的记录/派生/撤销后置条件：子集、权利衰减、同父不重叠、形状良构；撤销必须
+mask/拆路/撤映射并让子 resource grant 持有者观察到终止。写明与 `pio_lease`、`prepare_isa_irq`、
 `resource_domain` 的映射，以及迁移顺序 G1..G4（G4 删除 claim/catalog/PUBLISH 与形状表）。
-三处未定项交给维护者：根 grant 怎么进 boot、`DERIVE` 链深度、MMIO length 语义。
+三处未定项交给维护者：根 resource grant 怎么进 boot、`DERIVE` 链深度、MMIO length 语义。
 

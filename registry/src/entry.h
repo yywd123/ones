@@ -11,7 +11,7 @@
  *
  * 状态：FREE → DISCOVERED → BOUND → DEAD；DEAD 之后只有新的枚举事实（更高代际）
  * 能把它变回 DISCOVERED。这张表不产生任何 authority：它只回答"有什么设备"和
- * "谁在服务它"，grant 由 root 分发（见 zero:doc/roadmap/hardware-grant-contract.md）。
+ * "谁在服务它"，resource grant 由 root 分发（见 zero:doc/roadmap/resource-grant-contract.md）。
  */
 
 #define ONES_ENTRY_MAX_RANGES 4
