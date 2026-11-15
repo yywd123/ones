@@ -609,7 +609,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (!bootstrap
             || zero_experimental_construction_bootstrap_open(
                 (const void *)bootstrap, (size_t)bytes, &facts) != 0
-            || !facts.root_resource_domain || facts.page_size != ZERO_PAGE_SIZE)
+            || !facts.root_quota_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101, 0);
     const zero_experimental_construction_bootstrap_firmware_window_payload_t *fw =
         zero_experimental_construction_bootstrap_find((const void *)bootstrap,
@@ -712,7 +712,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     zero_experimental_construction_process_create_descriptor_t create = {
         .size = sizeof(create),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .resource_domain = facts.root_resource_domain,
+        .quota_domain = facts.root_quota_domain,
         .rights = process_rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         .audit_cookie = CHILD_AUDIT_COOKIE,
@@ -765,7 +765,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     zero_experimental_construction_process_create_descriptor_t spare_create = {
         .size = sizeof(spare_create),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .resource_domain = facts.root_resource_domain,
+        .quota_domain = facts.root_quota_domain,
         .rights = process_rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         .audit_cookie = SPARE_AUDIT_COOKIE,
@@ -817,7 +817,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             | ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SHUTDOWN
             | CAP_RIGHT_DUPLICATE | CAP_RIGHT_CLOSE,
         .capability_flags = CAP_ENTRY_DELEGATABLE,
-        .resource_domain = facts.root_resource_domain,
+        .quota_domain = facts.root_quota_domain,
         .lifetime_owner_process = 0,
     };
     long endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE,
@@ -828,7 +828,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     zero_experimental_construction_process_create_descriptor_t client_create = {
         .size = sizeof(client_create),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .resource_domain = facts.root_resource_domain,
+        .quota_domain = facts.root_quota_domain,
         .rights = process_rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         .audit_cookie = CLIENT_AUDIT_COOKIE,

@@ -723,6 +723,6 @@ QEMU q35 的事实：`PNP0F13` 存在，`IRQ 12` 为 edge/high，**没有** PIO 
 
 写了 resource grant 的记录/派生/撤销后置条件：子集、权利衰减、同父不重叠、形状良构；撤销必须
 mask/拆路/撤映射并让子 resource grant 持有者观察到终止。写明与 `pio_lease`、`prepare_isa_irq`、
-`resource_domain` 的映射，以及迁移顺序 G1..G4（G4 删除 claim/catalog/PUBLISH 与形状表）。
+`quota_domain` 的映射，以及迁移顺序 G1..G4（G4 删除 claim/catalog/PUBLISH 与形状表）。
 三处未定项交给维护者：根 resource grant 怎么进 boot、`DERIVE` 链深度、MMIO length 语义。
 

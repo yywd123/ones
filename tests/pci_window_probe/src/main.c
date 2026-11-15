@@ -245,7 +245,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (!bootstrap
             || zero_experimental_construction_bootstrap_open(
                 (const void *)bootstrap, (size_t)bytes, &facts) != 0
-            || !facts.root_resource_domain || facts.page_size != ZERO_PAGE_SIZE)
+            || !facts.root_quota_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101);
 
     long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
@@ -496,7 +496,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     zero_experimental_construction_process_create_descriptor_t create = {
         .size = sizeof(create),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .resource_domain = facts.root_resource_domain,
+        .quota_domain = facts.root_quota_domain,
         .rights = process_rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         .audit_cookie = CHILD_AUDIT_COOKIE,
