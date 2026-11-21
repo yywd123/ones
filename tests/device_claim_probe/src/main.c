@@ -6,6 +6,7 @@
 #include <zero/experimental/capability.h>
 #include <zero/experimental/clock.h>
 #include <zero/experimental/construction.h>
+#include <zero/experimental/device.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/memory_object.h>
 #include <zero/experimental/resource_grant.h>
@@ -16,23 +17,40 @@
 #define COM2_BASE UINT64_C(0x2f8)
 #define COM2_LENGTH UINT64_C(8)
 #define COM2_BYTE UINT64_C(0x47) /* 'G' */
+#define COM2_IRQ UINT64_C(3)
 
 #define CHILD_CODE_VA UINT64_C(0x400000)
 #define CHILD_STACK_VA UINT64_C(0x4800000)
 #define CHILD_BOOT_VA UINT64_C(0x4900000)
 #define PARENT_CODE_VA UINT64_C(0x4a00000)
 #define PARENT_BOOT_VA UINT64_C(0x4b00000)
+#define CHILD_SHARED_VA UINT64_C(0x4c00000)
+#define PARENT_SHARED_VA UINT64_C(0x4d00000)
 #define CHILD_STACK_BYTES (2 * ZERO_PAGE_SIZE)
+
+/* child 与 root 共用的一页：child 报"即将进入等待"与自己读到的投递记录。 */
+typedef struct child_shared {
+    volatile uint64_t stage;    /* 1 = 即将进入阻塞 WAIT */
+    volatile uint64_t sequence; /* DELIVERY_READ 读到的投递序号 */
+    volatile uint64_t gsi;
+    volatile uint64_t reserved;
+} child_shared_t;
+
+#define CHILD_STAGE_WAITING UINT64_C(1)
 
 #define CHILD_BOOT_MAGIC UINT64_C(0x4f4e4553434c4131) /* "ONESCLA1" */
 #define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e4553434c4133)
-#define WAIT_BUDGET_NS UINT64_C(3000000000)
+#define WAIT_BUDGET_NS UINT64_C(2000000000)
 
 typedef struct child_bootstrap {
     uint64_t magic;
     uint64_t pio_handle;
     uint64_t byte;
     uint64_t reserved;
+    uint64_t irq_handle;
+    uint64_t irq_gsi;
+    uint64_t irq_wait_budget_ns;
+    uint64_t reserved1;
 } child_bootstrap_t;
 
 static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
@@ -151,6 +169,33 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     if (installed <= 0) fail(111, child);
 #endif
 
+    /*
+     * IRQ 根空间：base 是 ISA irq（3 = COM2），length 必须是 1。
+     * 走同一套 grant 规则——内核只验范围，不认设备。
+     */
+    long irq_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
+                            ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, 0, 0, 0, 0, 0);
+    if (irq_space < 0) fail(141, child);
+    zero_experimental_resource_grant_create_request_t irq_request = {
+        .size = sizeof(irq_request),
+        .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
+        .kind = ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ,
+        .base = COM2_IRQ,
+        .length = 1,
+        .rights = ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_RIGHT_MASK,
+    };
+    long irq_grant = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
+                            (uint64_t)irq_space, (uint64_t)&irq_request, 0, 0, 0, 0);
+    if (irq_grant < 0) fail(142, child);
+    /* 负例：同一空间里再要同一条 IRQ 必须被拒（重叠仲裁，不是无脑发句柄）。 */
+    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
+               (uint64_t)irq_space, (uint64_t)&irq_request, 0, 0, 0, 0)
+        != -SYSCALL_EBUSY)
+        fail(143, child);
+    long installed_irq = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
+                                (uint64_t)child, (uint64_t)irq_grant, 0, 0, 0, 0);
+    if (installed_irq <= 0) fail(144, child);
+
     long code = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_PROTECT | CAP_RIGHT_MEMORY_SEAL
             | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
@@ -158,7 +203,10 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
     long boot_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    if (code < 0 || stack < 0 || boot_memory < 0) fail(116, child);
+    long shared_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
+        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    if (code < 0 || stack < 0 || boot_memory < 0 || shared_memory < 0)
+        fail(116, child);
 
     if (invoke(SYSCALL_MEMORY_MAP, code, PARENT_CODE_VA,
                MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
@@ -186,10 +234,33 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
     child_boot->pio_handle = (uint64_t)installed;
     child_boot->byte = COM2_BYTE;
     child_boot->reserved = 0;
+    child_boot->irq_handle = (uint64_t)installed_irq;
+    child_boot->irq_gsi = COM2_IRQ;
+    child_boot->irq_wait_budget_ns = WAIT_BUDGET_NS;
+    child_boot->reserved1 = 0;
     if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
                boot_memory, child, CHILD_BOOT_VA, MEMORY_PROT_READ, 0, 0)
         || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))
         fail(120, child);
+
+    /*
+     * 共享页：child 在进入阻塞 WAIT 之前写 stage，父进程看到之后才打开中断源。
+     * 这样"等待先到、投递后到"是顺序保证的，而不是靠 sleep 猜。
+     * 单 CPU 下父进程只有在 child 让出 CPU 时才会跑，所以看到 stage 基本等于
+     * child 已经阻塞在 syscall 里。
+     */
+    if (invoke(SYSCALL_MEMORY_MAP, shared_memory, PARENT_SHARED_VA,
+               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
+        fail(132, child);
+    volatile child_shared_t *shared = (volatile child_shared_t *)PARENT_SHARED_VA;
+    shared->stage = 0;
+    shared->sequence = 0;
+    shared->gsi = 0;
+    shared->reserved = 0;
+    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
+               shared_memory, child, CHILD_SHARED_VA,
+               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+        fail(133, child);
 
     zero_experimental_construction_thread_create_request_t thread_request = {
         .size = sizeof(thread_request),
@@ -210,12 +281,31 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START, thread,
                   0, 0, 0, 0, 0))
         fail(121, child);
+
+    /*
+     * 等 child 报"即将进入阻塞 WAIT"，然后由**父进程**打开 COM2 的 THRE 中断。
+     * 这一步把"等待先到、投递后到"变成顺序事实：中断源在 child 已经开始等之后才出现。
+     */
     long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    if (now < 0) fail(122, child);
+    uint64_t stage_deadline = (uint64_t)now + WAIT_BUDGET_NS;
+    while (shared->stage != CHILD_STAGE_WAITING) {
+        long tick = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+        if (tick < 0 || (uint64_t)tick >= stage_deadline) break;
+    }
+    if (shared->stage != CHILD_STAGE_WAITING) fail(148, child);
+
+    /* IER bit1 = THRE 中断；THR 为空，UART 立刻拉高自己的中断线。 */
+    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_WRITE, (uint64_t)grant,
+               1, 1, 0x02, 0, 0))
+        fail(149, child);
+
+    now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
     if (now < 0) fail(122, child);
     zero_experimental_wait_process_wait_descriptor_t wait = {
         .size = sizeof(wait),
         .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
-        .deadline_ns = (uint64_t)now + WAIT_BUDGET_NS,
+        .deadline_ns = (uint64_t)now + 2 * WAIT_BUDGET_NS,
     };
     if (invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, child,
                (uint64_t)&wait, 0, 0, 0, 0)
@@ -227,9 +317,15 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         || wait.exit_record.process_identity != inspect.process_identity
         || wait.exit_record.audit_cookie != create.audit_cookie)
         fail(123, child);
-    /* child 的退出码直接暴露是第几个 PIO_WRITE 失败（31 句柄，32..35 各步）。 */
+    /* child 的退出码直接暴露是第几步失败：31..43 是步骤号，>=0x100 携带 errno。 */
     if (wait.exit_record.status != 0)
-        fail(0x80 + wait.exit_record.status, child);
+        fail(wait.exit_record.status < 0x100
+                ? 0x80 + wait.exit_record.status : wait.exit_record.status, child);
+
+    /* 跨进程证人：child 把 DELIVERY_READ 读到的序号/gsi 写回共享页。 */
+    if (shared->sequence == 0 || shared->gsi != COM2_IRQ) fail(150, child);
+    if (invoke(SYSCALL_MEMORY_UNMAP, shared_memory, 0, 0, 0, 0, 0))
+        fail(151, child);
 
     /* 撤销：撤根连带 leaf。红例只放 leaf，让"撤销确实生效"这条断言失去意义。 */
 #ifndef ONES_BAD_EXPECTATION
@@ -253,8 +349,29 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         fail(0x200 + (uint64_t)describe, child);
     }
 
+    /*
+     * IRQ 侧同样按"撤根连带 leaf"验证：撤 IRQ 根空间后，leaf 的 DESCRIBE 必须失效。
+     * 撤销后置条件在 IRQ 上还要求已 mask（child 收尾用 ACK_KEEP_MASKED）。
+     */
+    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE, (uint64_t)irq_space,
+               0, 0, 0, 0, 0))
+        fail(145, child);
+    zero_experimental_resource_grant_description_t irq_description = {
+        .size = sizeof(irq_description),
+        .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
+    };
+    long irq_describe = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_DESCRIBE,
+                               (uint64_t)irq_grant, (uint64_t)&irq_description,
+                               0, 0, 0, 0);
+    if (irq_describe != -SYSCALL_EKEYREVOKED) {
+        if (irq_describe < 0) fail(0x310 + (uint64_t)(-irq_describe), child);
+        fail(0x210 + (uint64_t)irq_describe, child);
+    }
+
     if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)space, 0, 0, 0, 0, 0))
+        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)space, 0, 0, 0, 0, 0)
+        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
+        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(127, 0);
     invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
