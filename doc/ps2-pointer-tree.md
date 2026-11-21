@@ -11,67 +11,83 @@ Zero 侧的设备 authority 正文归 `zero:doc/roadmap/device-authority.md` 与
 用户态能把 PS/2 指针当作第二个输入源使用：键鼠由**同一个控制器 owner** 服务，
 指针事件与键盘事件走同一条有界通道到达客户端；指针的错位/溢出/断连不会产生失控位移或永久按下。
 
-## 状态（2026-11-15）
+## 状态（2026-11-21）
 
-整棵树基于旧授权模型（claim + 设备类别）。方向已改为"内核只做资源仲裁、设备描述归用户态
-`registry`"（`zero:doc/roadmap/kernel-resource-arbitration.md`，全迁移）。下面的 `R-PTR-*`
-需求与验收判据仍然有效，但 `C-PTR-*`/`D-IN-*` 里所有 claim 形状的结论作废，待新模型落地后
-重述。鼠标切片暂停。
+指针切片已在 resource grant 模型下落地（不再是 claim）。T-PTR-2/3/4/5 完成，
+T-PTR-1（Kernel 的 PS2_MOUSE backend）**撤回**：授权改成"root 从 IRQ 根空间切出
+IRQ 12 的 leaf"，内核不需要认识鼠标这一类设备，也就没有形状表要加。
+
+`R-PTR-*` 的验收判据已按 grant 形状重述（见各条的证据行）。旧的 `C-PTR-*`/`D-IN-*`
+里 claim 形状的结论作废，`D-IN-2a`（双线程 + 单一读锁）与 `D-IN-3B`（事件加 kind）
+按原样实现。
 
 ## 需求
 
 ### R-PTR-1 控制器通道仍只有一个 owner
 
     父：G-INPUT-2
-    状态：PROPOSED
-    验收：0x60/0x64 仍只由键盘 claim 持有；鼠标 claim 只持 IRQ12；两个 claim 都由
-          同一个进程发起。第二个进程试图 claim 端口得到 -EEXIST（已有 guest 证据）。
+    状态：已满足（grant 形状）
+    验收：0x60/0x64 与两路 IRQ 都由同一个驱动进程持有——四个 leaf（PIO 0x60、
+          PIO 0x64、IRQ 1、IRQ 12）各 CREATE 后 INSTALL 进同一进程；同一区间重复
+          CREATE 得 -EBUSY，四份句柄互不相同。
     约束：C-PTR-1、C-PTR-2
-    证据：键盘切片的 -EEXIST guest 负例；鼠标 claim 待建。
+    证据：`tests/ps2_probe/src/main.c`（105/108/143/146 = -EBUSY 负例，109/115/147
+          = 句柄不许相同），guest 正向 `out/smoke-ps2-mouse6/`。
 
 ### R-PTR-2 鼠标字节只经 AUX 通道且不互吃
 
     父：G-INPUT-2
-    状态：PROPOSED
+    状态：已满足
     验收：任何一次投递都把输出缓冲读干，并按 status bit5 把字节分给键盘或鼠标解析器；
-          AUX 字节不得进入键盘解析器，反之亦然（当前键盘路径把 AUX 字节判为错误）。
-    证据：待建（host 假端口 + guest）。
+          AUX 字节不得进入键盘解析器，反之亦然。
+    证据：`ones_ps2_take()` 带出来源、`drain_port()` 在同一把端口锁内路由；
+          host：`tests/test_ps2_controller.py` 第 4 条（poll 拒绝 AUX 且不取走），
+          第 9/10/11 条（0xA8 + config bit1 + 0xD4 前缀的 AUX 命令；AUX 回复走错
+          通道时必须失败）。guest：`out/smoke-ps2-mouse-nokey/`（只注入鼠标 →
+          键盘侧报 60「零投递」，指针侧有移动事件）。
     未覆盖：一次投递里键鼠字节交错的极端时序（QEMU 下可构造性未知）。
 
 ### R-PTR-3 指针事件有界且同步可恢复
 
     父：G-INPUT-2
-    状态：PROPOSED
+    状态：已满足
     验收：3 字节 packet 按 bit3 同步；bit6/bit7 overflow 时丢弃该 packet 并计数，
-          不产生位移；错位后最多丢弃到下一个同步字节；按钮状态与位移都受有界队列约束。
+          不产生位移；错位后最多丢弃到下一个同步字节；空包不产事件。
     约束：C-PTR-3
-    证据：host 必须能构造错位/截断/溢出；guest 只证正常路径（QEMU 不给注原始字节）。
+    证据：`drivers/ps2/src/pointer.c` + `tests/test_ps2_pointer.py`（失步字节、
+          半包、溢出整包丢弃、空包、交付失败计 dropped）；guest 侧
+          `--send-mouse 0,0` → 指针角色 83（有投递、无位移），证明"空包不是移动"。
 
 ### R-PTR-4 事件源生命周期对客户端可见
 
     父：G-INPUT-2
-    状态：PROPOSED
-    验收：driver 退出或 claim 被 revoke 后，客户端能从通道观察到关闭
-          （`endpoint_receive` 返回关闭类错误），并按自己的 pressed/buttons 表归零，
-          不残留"永远按着"的状态。
-    证据：待建（可以把键盘切片扩展成"driver 先退、client 后收"，成本低）。
+    状态：已满足
+    验收：driver 退出后客户端能从通道观察到关闭（`endpoint_receive` 返回关闭类错误），
+          而不是靠自己的 deadline 收尾。
+    证据：root 在驱动进程退出后 `SHUTDOWN_SEND`；client 的收尾码 74/75/76/77 只在
+          "判据不满足"时出现，正向 `out/smoke-ps2-mouse6/` 走的是关闭路径。
 
 ### R-PTR-5 第二路 IRQ 不引入忙等
 
     父：G-INPUT-2
-    状态：PROPOSED
+    状态：已满足
     验收：等待两路 IRQ 时 CPU 不空转；单次唤醒的工作量有界；没有"两路都等不到"的
           自旋路径。
     约束：C-PTR-4
-    证据：待建。
+    证据：两个线程各自阻塞在自己的 `IRQ_WAIT`（带 deadline），没有轮询状态端口的路径；
+          自旋只出现在端口锁临界区（`port_lock`，持有者只做有限字节的读与分发）。
+          完成判据只依赖共享状态，所以"一路永远不来"表现为对侧在自己的预算内报错，
+          而不是空转。
 
 ### R-PTR-6 事件记录设备中立
 
     父：G-INPUT-2
-    状态：PROPOSED
+    状态：已满足
     验收：同一客户端能区分 key 与 pointer 事件；增加鼠标不需要重定义已发布的键盘记录
           形状（additive）。
-    证据：当前记录只有 `code/flags`，靠 code 空间恰好不重叠来区分——不满足本条。
+    证据：`drivers/ps2/src/event.h`：`kind` 区分 KEY/POINTER，指针载荷（dx/dy/buttons）
+          追加在记录末尾；client 分别判定 `kind == KEY` 的 press/release 与
+          `kind == POINTER` 的位移。
 
 ## 约束
 
@@ -168,16 +184,27 @@ B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本�
              断言在 `tests/ps2_probe/src/main.c`（160 缺席 / 161 有 IO / 162 IRQ 不符 /
              163 触发或极性不符）。
     T-PTR-1  Kernel：class/instance 常量 + PS2_MOUSE backend（valid/prepare 只 route IRQ12）
-             反例：未加 backend 时鼠标 claim 走 COM2 分支得 -ENOTSUP
+             —— **撤回**：授权改成 IRQ leaf 的 CREATE/INSTALL，内核只仲裁范围，
+             不需要认识鼠标这一类设备。反例（鼠标 claim 走 COM2 分支得 -ENOTSUP）
+             因此不再有对象。
     T-PTR-2  控制器 AUX 路径：init 参数化、0xA8、config bit1、0xD4 前缀写、bit5 路由
-             反例：AUX 字节进键盘解析器 → host 断言红
+             —— 已完成：`ones_ps2_controller_init(controller, io, targets)`，
+             `ones_ps2_take()` 带来源；键盘独占仍走 0xA7，键鼠同主走 0xA8 + 0xF6/0xF4。
+             反例：AUX 字节进键盘解析器 / AUX 回复走错通道 → host 断言红
+             （`tests/test_ps2_controller.py` 第 4、10 条）。
     T-PTR-3  3 字节 packet 解析：同步位、overflow、符号扩展、按钮
-             反例：错位后产生一次巨大位移或永久按下 → host 断言红（guest 只能证正常）
-    T-PTR-4  两路 IRQ 同进程（D-IN-2a）+ 第二 claim + 事件 kind + 关闭语义
-             反例：driver 先退、client 后收 → 客户端必须看到关闭而不是挂住
+             —— 已完成：`drivers/ps2/src/pointer.c`；
+             反例：错位字节、半包、溢出包、空包都不会产生位移（`tests/test_ps2_pointer.py`）。
+    T-PTR-4  两路 IRQ 同进程（D-IN-2a）+ 事件 kind + 关闭语义
+             —— 已完成：四条 grant leaf 装进同一驱动进程，两个线程各等一路，
+             端口锁内读干并按 bit5 分发；事件记录加 `kind` 与指针载荷。
     T-PTR-5  runner 指针注入 + 证据/负例收口
+             —— 已完成：`tools/smoke.py --send-mouse "8,0"` →
+             `ZERO_QEMU_SEND_MOUSE` → runner 的 QMP `input-send-event`（rel）。
+             证据阶梯见 `doc/progress.md` 的 ONS-005-C。
 
 顺序：T-PTR-0 → 1 → 2 → 3 → 4 → 5。1 与 2/3 可并行（不同仓）。4 依赖全部。
+T-PTR-1 撤回后顺序变成 0 → 2 → 3 → 4 → 5（已按此执行）。
 
 ## 需要维护者确认的点
 

@@ -1,7 +1,10 @@
 /*
  * PS/2 事件 client：只持有 root 派生的 endpoint receive cap，阻塞收
- * ones_ps2_event_t，要求看到同一个键先 press 再 release。它不碰设备、
- * 不碰 PIO/IRQ，也不认识扫描码——只认事件记录。
+ * ones_ps2_event_t。它不碰设备、不碰 PIO/IRQ，也不认识扫描码或鼠标包——
+ * 只认事件记录。
+ *
+ * 判据（require_pointer 打开时）：同一个键先 press 再 release，并且至少收到
+ * 一次真实指针位移。两条判据分别证明键盘链路与 AUX 链路，缺一不算通过。
  */
 #include <stdint.h>
 
@@ -9,7 +12,7 @@
 #include <zero/experimental/endpoint.h>
 #include <zero/experimental/execution.h>
 
-#include "keyboard.h"
+#include "event.h"
 #include "probe_boot.h"
 
 #define CLIENT_EVENT_FLAGS \
@@ -52,6 +55,8 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
     int saw_press = 0;
     int saw_release = 0;
     int saw_other = 0;
+    int pointer_moves = 0;
+    int32_t first_dx = 0;
     for (;;) {
         client_receive_t receive;
         __builtin_memset(&receive, 0, sizeof(receive));
@@ -66,23 +71,51 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
             boot->event_handle, (uint64_t)&receive, 0, 0, 0, 0);
         if (received == -SYSCALL_EOBJCLOSED) {
             /* 驱动退出后 root 关掉发送侧：这一条才是正常收尾，不靠超时。 */
-            status = (saw_press && saw_release) ? 0 : 74;
+            if (!(saw_press && saw_release))
+                status = 74;
+            else if (boot->require_pointer && !pointer_moves)
+                status = 76;
+            else if (boot->require_pointer && first_dx != boot->expected_dx)
+                status = 77;
+            else
+                status = 0;
             goto finish;
         }
         if (received == -SYSCALL_ETIMEDOUT || received == -SYSCALL_EAGAIN) {
             /*
              * 70 = 一条事件都没有；73 = 只收到别的键；72 = 有 press 无 release；
-             * 75 = press+release 都到了但通道一直没关（关闭语义没生效）。
+             * 75 = 判据都到了但通道一直没关（关闭语义没生效）；
+             * 76 = 收到过指针事件但位移恒为 0（包解析出来了，没有移动量）；
+             * 77 = 有位移但和注入量不符（解析出的 dx 不是注入的 dx）。
              */
-            status = (saw_press && saw_release) ? 75 : (saw_press ? 72 : (saw_other ? 73 : 70));
+            if (saw_press && saw_release)
+                status = boot->require_pointer && !pointer_moves ? 76 : 75;
+            else
+                status = saw_press ? 72 : (saw_other ? 73 : 70);
             goto finish;
         }
         if (received != 0) {
             status = 42;
             goto finish;
         }
-        if (receive.descriptor.inline_length != sizeof(ones_ps2_event_t)
-                || (receive.event.flags & ~CLIENT_EVENT_FLAGS) != 0
+        if (receive.descriptor.inline_length != sizeof(ones_ps2_event_t)) {
+            status = 43;
+            goto finish;
+        }
+        if (receive.event.kind == ONES_PS2_EVENT_KIND_POINTER) {
+            /* 指针事件的 flags 恒为 0：按键状态在 buttons，位移在 dx/dy。 */
+            if (receive.event.flags != 0 || receive.event.padding != 0) {
+                status = 45;
+                goto finish;
+            }
+            if (receive.event.dx || receive.event.dy) {
+                if (!pointer_moves)
+                    first_dx = receive.event.dx;
+                pointer_moves++;
+            }
+            continue;
+        }
+        if ((receive.event.flags & ~CLIENT_EVENT_FLAGS) != 0
                 || receive.event.kind != ONES_PS2_EVENT_KIND_KEY) {
             status = 43;
             goto finish;

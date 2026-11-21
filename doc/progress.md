@@ -726,3 +726,60 @@ mask/拆路/撤映射并让子 resource grant 持有者观察到终止。写明�
 `quota_domain` 的映射，以及迁移顺序 G1..G4（G4 删除 claim/catalog/PUBLISH 与形状表）。
 三处未定项交给维护者：根 resource grant 怎么进 boot、`DERIVE` 链深度、MMIO length 语义。
 
+
+## ONS-005-C 指针接入：AUX + 第二条 IRQ leaf + 第二个线程
+
+键鼠同主在 grant 模型下落地（没有 claim、没有 Kernel 设备 backend、没有 ABI 改动）。
+四条 leaf（PIO 0x60、PIO 0x64、IRQ 1、IRQ 12）各 CREATE 后 INSTALL 进**同一个驱动进程**，
+两个线程各自阻塞在自己的 `IRQ_WAIT` 上。
+
+- 控制器参数化：`ones_ps2_controller_init(controller, io, targets)`。键盘独占仍发 0xA7
+  关 AUX；键鼠同主发 0xA8 开 AUX、config bit1 置位、再用 `0xD4` 前缀发 `0xF6`（默认值）
+  与 `0xF4`（开上报），每条读回 `0xFA`。`read_data_byte_from()` 校验回复来源，AUX 命令的
+  ACK 不带 AUX 标记时初始化直接失败（host 第 10 条）。
+- 路由在同一把端口锁内：`ones_ps2_take()` 带出来源，`drain_port()` 一次投递读干缓冲，
+  按 status bit5 分给键盘解析器或 `drivers/ps2/src/pointer.c` 的三字节包解析器。
+- 完成判据只依赖共享状态，所以"指针线程被 IRQ 12 唤醒时顺手读走键盘字节"这种情形下
+  键盘线程不需要自己被唤醒；两路都没来就由某一侧在预算内报错（不会空转）。
+- 事件记录：`drivers/ps2/src/event.h` 拆出线格式，`kind` 区分 KEY/POINTER，指针载荷
+  （dx/dy/buttons）追加在记录末尾（additive，16 → 24 字节）。
+
+判据阶梯（同一 build，只改 QMP 注入；`main_status` 是 root 原样上抛的 guest 状态码）：
+
+| 注入 | `main_source` / `main_status` | 读法 |
+|---|---|---|
+| `send-key a` + `send-mouse 8,0` | `thread-exit` | 键盘 press+release 与指针 `dx == 8` 都到 client |
+| 只有 `send-key a` | `process-exit` `0x15203` | 0x52 = 82：指针侧零投递；低 3 位 0x3 = press+release 已到 |
+| 只有 `send-mouse 8,0` | `process-exit` `0x13c04` | 0x3c = 60：键盘侧零投递；0x4 = 指针移动已到 |
+| `send-key a` + `send-mouse 0,0` | `process-exit` `0x15303` | 0x53 = 83：指针侧有投递但无位移（空包不产事件） |
+
+`0x1_0000` 是 child 侧的编码标记，低 3 位 = sink 已看到的 press/release/move。
+
+命令：
+
+    python3 tools/export_abi.py --zero ../zero --output out/abi-device-ps2mouse --consumer device
+    python3 tools/build.py --abi out/abi-device-ps2mouse \
+        --packer ../zero/scripts/pack-root-bundle.py --program ps2-probe \
+        --cc gcc --output out/build-ps2-mouse
+    python3 tools/smoke.py --zero ../zero \
+        --kernel ../zero/output/scaffold-results/debug/20261121T053848.610271Z-debug-405931/build-inputs \
+        --firmware /usr/share/ovmf/OVMF.fd --build out/build-ps2-mouse \
+        --output out/smoke-ps2-mouse6 --send-keys a --send-key-interval 1 \
+        --send-key-limit 20 --send-mouse "8,0"
+
+identity：kernel build-inputs `2f2df04c…`（`production-generic-vtd-deny-all`），`root.bnd`
+`709c310e…`，child `3e445bd0…`（4094 B，仍在 4096 预算内——只剩 2 B 余量），
+client `da6a00bb…`（567 B）。证据目录 `out/smoke-ps2-mouse6/`（正向）、
+`out/smoke-ps2-mouse-nomouse/`、`out/smoke-ps2-mouse-nokey/`、
+`out/smoke-ps2-mouse-zero/`（三个负例，同一 `root.bnd`）。
+
+附带修正：
+
+- `build.py` 的 child 分支改成 `-Oz` + 链接 `--gc-sections`（child 映像只有一个代码页，
+  之前没开 gc，`-Os` 下本切片 4832 B 超预算）。ps2 child 4094 B，client 567 B。
+  注意：只剩 2 B 余量，下一次给驱动加东西前先想清楚放不放得进这一页。
+- `tools/smoke.py` 加 `--send-mouse`（→ `ZERO_QEMU_SEND_MOUSE`），kernel 侧
+  `production_runner.py` 用 QMP `input-send-event`（rel）每轮送一次，最多 20 轮。
+
+未覆盖：按钮（QEMU 注入只用了 rel）、滚轮/4 字节包、真机、一次投递里键鼠字节交错的极端时序。
+`tests/test_ps2_pointer.py` 覆盖了错位/半包/溢出/空包，但那只证解析规则，不证硬件时序。

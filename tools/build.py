@@ -98,6 +98,7 @@ def main():
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/decode.c",
             ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/pointer.c",
             ROOT / "drivers/ps2/src/driver.c",
             ROOT / "runtime/src/syscall.c"]
         # 第二个 guest 进程：只持有 endpoint receive cap，证明事件跨进程。
@@ -129,20 +130,24 @@ def main():
     children += extra_children
 
     if children:
+        # child 映像只有一个代码页（4096 B）的预算：按大小编译，并让链接器收掉
+        # 没被引用的函数（-ffunction-sections 已经开了，缺的是 --gc-sections）。
+        child_flags = flags + ["-Oz"]
         with (output / "child-build.log").open("w") as log:
             for child in children:
                 name, sources_c, extra = child["name"], child["sources"], child["extra"]
                 extra_objects_c = [output / (name + "-" + Path(source).stem + ".o")
                                    for source in extra]
                 commands = [
-                    [args.cc, *flags, "-c", str(sources_c[0]), "-o",
+                    [args.cc, *child_flags, "-c", str(sources_c[0]), "-o",
                      str(output / (name + ".o"))],
-                    [args.cc, *flags, "-c", str(sources_c[2]), "-o",
+                    [args.cc, *child_flags, "-c", str(sources_c[2]), "-o",
                      str(output / (name + "-start.o"))]]
-                commands += [[args.cc, *flags, "-c", str(source), "-o", str(object)]
+                commands += [[args.cc, *child_flags, "-c", str(source), "-o", str(object)]
                              for source, object in zip(extra, extra_objects_c)]
                 commands += [
-                    ["ld", "-nostdlib", "-z", "noexecstack", "-T", str(sources_c[1]),
+                    ["ld", "-nostdlib", "-z", "noexecstack", "--gc-sections",
+                     "-T", str(sources_c[1]),
                      "-o", str(output / (name + ".elf")),
                      str(output / (name + "-start.o")), str(output / (name + ".o")),
                      *map(str, extra_objects_c)],

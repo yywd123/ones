@@ -1,10 +1,14 @@
 /*
- * ones PS/2 grant 切片：root 从自己的 PIO 根空间切出 i8042 的两个不连续
- * 单字节端口（0x60 数据、0x64 状态），从 IRQ 根空间切出 IRQ 1，三份 leaf 都
- * 用 INSTALL 装进驱动进程；驱动进程用 PIO cap 初始化控制器、ARM IRQ 1、等到
- * 一次投递之后才从数据端口取字节，配出 QMP 注入的 press+release 经 endpoint
- * 交给 client。驱动进程退出后 root 撤两个根空间，leaf 连带失效。
+ * ones PS/2 grant 切片（键鼠同主）：root 从自己的 PIO 根空间切出 i8042 的两个不连续
+ * 单字节端口（0x60 数据、0x64 状态），从 IRQ 根空间切出两条 ISA IRQ（键盘 1、
+ * 指针 12），四份 leaf 都用 INSTALL 装进驱动进程。
  *
+ * 驱动进程是两个线程：键盘线程做控制器初始化（开 AUX、两路中断、扫描与上报），
+ * ARM IRQ 1 并阻塞等投递；指针线程等它就绪后 ARM IRQ 12 并阻塞等投递。两个线程
+ * 在同一把端口锁内把 i8042 输出缓冲读干，按 status bit5 把字节分给键盘解析器或
+ * 三字节鼠标包解析器，事件经 endpoint 交给 client。
+ *
+ * 驱动进程退出后 root 撤两个根空间，leaf 连带失效。
  * 设备事实来自固件（uACPI 走查），不经过内核；内核只认范围。
  */
 #include <stdint.h>
@@ -25,30 +29,35 @@
 
 #include "child_image.h"
 #include "client_image.h"
-#include "keyboard.h"
+#include "event.h"
 #include "probe_boot.h"
 #include "ps2_discovery.h"
 
 #define CHILD_CODE_VA UINT64_C(0x400000)
 #define CHILD_STACK_VA UINT64_C(0x4800000)
-#define CHILD_BOOT_VA UINT64_C(0x4900000)
-#define PARENT_CODE_VA UINT64_C(0x4a00000)
-#define PARENT_BOOT_VA UINT64_C(0x4b00000)
+#define CHILD_STACK2_VA UINT64_C(0x4900000)
+#define CHILD_BOOT_VA UINT64_C(0x4a00000)
+#define PARENT_CODE_VA UINT64_C(0x4b00000)
+#define PARENT_BOOT_VA UINT64_C(0x4c00000)
+/* 两个线程共享的状态页与 probe 记分页：都映射成 RW，由 guest 自己写。 */
+#define CHILD_SHARED_VA UINT64_C(0x4d00000)
+#define CHILD_PROBE_VA UINT64_C(0x4e00000)
 #define CHILD_STACK_BYTES (2 * ZERO_PAGE_SIZE)
 
 #define PS2_DATA_PORT UINT64_C(0x60)
 #define PS2_STATUS_PORT UINT64_C(0x64)
 #define PS2_IRQ UINT64_C(1)
+#define PS2_POINTER_IRQ UINT64_C(12)
 
 #define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e455350533249)
 #define CLIENT_AUDIT_COOKIE UINT64_C(0x4f4e45535053324a)
-/* 事件通道容量：事件按 16 字节 inline 记录传输。 */
+/* 事件通道容量：事件按 24 字节 inline 记录传输。 */
 #define EVENT_QUEUE_DEPTH 16
 
-/* child 侧等投递的预算：QMP 注入每秒一次，给足覆盖启动抖动的时间。 */
+/* 驱动线程等投递的预算：QMP 注入每秒一次，给足覆盖启动抖动的时间。 */
 #define CHILD_IRQ_WAIT_BUDGET_NS UINT64_C(15000000000)
-/* 父进程等待必须大于 child 自己的等待预算。 */
-#define WAIT_BUDGET_NS UINT64_C(25000000000)
+/* 父进程等待必须大于 child 自己的等待预算（含对侧宽限）。 */
+#define WAIT_BUDGET_NS UINT64_C(28000000000)
 /* client 收事件的预算：与 driver 的投递预算对齐。 */
 #define CLIENT_WAIT_BUDGET_NS UINT64_C(15000000000)
 
@@ -113,12 +122,20 @@ static void expect_revoked(long grant, uint64_t step)
     fail(0x200 + step, 0);
 }
 
+/* 一个线程的落点：同一入口地址，用 initial_argument1 区分角色。 */
+typedef struct launch_thread {
+    uint64_t stack_va;
+    uint64_t argument1;
+} launch_thread_t;
+
 typedef struct launch_plan {
     long process;
     const unsigned char *image;
     unsigned image_size;
     const void *boot;
     unsigned boot_size;
+    unsigned thread_count;
+    const launch_thread_t *threads;
 } launch_plan_t;
 
 /* 建代码/栈/引导页并把进程拉起来：两个 guest 进程共用这一条形状。 */
@@ -129,11 +146,7 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
     long code = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_PROTECT | CAP_RIGHT_MEMORY_SEAL
             | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    long stack = invoke(SYSCALL_MEMORY_CREATE, CHILD_STACK_BYTES,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    long boot_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    if (code < 0 || stack < 0 || boot_memory < 0)
+    if (code < 0)
         fail(fail_base, plan->process);
 
     if (invoke(SYSCALL_MEMORY_MAP, code, PARENT_CODE_VA,
@@ -147,13 +160,24 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
         || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
                code, plan->process, CHILD_CODE_VA,
                MEMORY_PROT_READ | MEMORY_PROT_EXEC, 0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, code, 0, 0, 0, 0, 0)
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               stack, plan->process, CHILD_STACK_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+        || invoke(SYSCALL_MEMORY_UNMAP, code, 0, 0, 0, 0, 0))
         fail(fail_base + 2, plan->process);
 
-    if (invoke(SYSCALL_MEMORY_MAP, boot_memory, PARENT_BOOT_VA,
+    /* 每个线程一个栈：栈区间必须已经映射，否则 THREAD_CREATE 直接拒绝。 */
+    for (unsigned i = 0; i < plan->thread_count; ++i) {
+        long stack = invoke(SYSCALL_MEMORY_CREATE, CHILD_STACK_BYTES,
+            CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+        if (stack < 0
+            || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
+                   stack, plan->process, plan->threads[i].stack_va,
+                   MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+            fail(fail_base + 2, plan->process);
+    }
+
+    long boot_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
+        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    if (boot_memory < 0
+        || invoke(SYSCALL_MEMORY_MAP, boot_memory, PARENT_BOOT_VA,
                MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
         fail(fail_base + 3, plan->process);
     for (unsigned i = 0; i < plan->boot_size; ++i)
@@ -164,25 +188,32 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
         || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))
         fail(fail_base + 3, plan->process);
 
-    zero_experimental_construction_thread_create_request_t thread_request = {
-        .size = sizeof(thread_request),
-        .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
-        .process = (uint64_t)plan->process,
-        .instruction_pointer = CHILD_CODE_VA,
-        .stack_pointer = CHILD_STACK_VA + CHILD_STACK_BYTES - 16,
-        .stack_base = CHILD_STACK_VA,
-        .stack_size = CHILD_STACK_BYTES,
-        .rights = ZERO_EXPERIMENTAL_CONSTRUCTION_THREAD_RIGHT_START
-            | CAP_RIGHT_CLOSE,
-        .initial_argument0 = CHILD_BOOT_VA,
-        .initial_argument1 = 0,
-    };
-    long thread = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE,
-        (uint64_t)&thread_request, 0, 0, 0, 0, 0);
-    if (thread < 0
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START, thread,
-                  0, 0, 0, 0, 0))
-        fail(fail_base + 4, plan->process);
+    /* 先把所有线程建好，再一起 start：先启动的那个不能抢到"还没建好"的状态。 */
+    long threads[2] = {0, 0};
+    for (unsigned i = 0; i < plan->thread_count; ++i) {
+        zero_experimental_construction_thread_create_request_t request = {
+            .size = sizeof(request),
+            .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
+            .process = (uint64_t)plan->process,
+            .instruction_pointer = CHILD_CODE_VA,
+            .stack_pointer = plan->threads[i].stack_va + CHILD_STACK_BYTES - 16,
+            .stack_base = plan->threads[i].stack_va,
+            .stack_size = CHILD_STACK_BYTES,
+            .rights = ZERO_EXPERIMENTAL_CONSTRUCTION_THREAD_RIGHT_START
+                | CAP_RIGHT_CLOSE,
+            .initial_argument0 = CHILD_BOOT_VA,
+            .initial_argument1 = plan->threads[i].argument1,
+        };
+        long thread = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE,
+            (uint64_t)&request, 0, 0, 0, 0, 0);
+        if (thread < 0)
+            fail(fail_base + 4, plan->process);
+        threads[i] = thread;
+    }
+    for (unsigned i = 0; i < plan->thread_count; ++i)
+        if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START,
+                threads[i], 0, 0, 0, 0, 0))
+            fail(fail_base + 4, plan->process);
 }
 
 /* 等一个 guest 进程退出并核对它确实是那个进程；返回它的退出状态。 */
@@ -239,6 +270,18 @@ static long create_process(uint64_t quota_domain, uint64_t rights,
     return process;
 }
 
+/* 一页 guest 可写的共享内存，映射进目标进程的指定 VA。 */
+static long map_shared_page(long process, uint64_t va, uint64_t fail_status)
+{
+    long memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
+        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    if (memory < 0
+        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
+               memory, process, va, MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+        fail(fail_status, process);
+    return memory;
+}
+
 __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 {
     zero_experimental_construction_bootstrap_facts_t facts;
@@ -285,7 +328,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(160, 0);
     if (found.mouse.io_count != 0)
         fail(161, 0);
-    if (found.mouse.irq != 12)
+    if (found.mouse.irq != PS2_POINTER_IRQ)
         fail(162, 0);
     if (found.mouse.trigger != UACPI_TRIGGERING_EDGE
             || found.mouse.polarity != UACPI_POLARITY_ACTIVE_HIGH)
@@ -327,6 +370,10 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (data_grant == status_grant)
         fail(109, 0);
 
+    /*
+     * IRQ 根空间：两条 leaf（键盘 1、指针 12）分别 CREATE，装进同一个驱动进程。
+     * 每份 grant 只表达一段 IRQ 范围；第二路不是"加宽第一路"。
+     */
     long irq_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, 0, 0, 0, 0, 0);
     if (irq_space < 0)
@@ -340,6 +387,18 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             PS2_IRQ, 1, ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_RIGHT_MASK)
         != -SYSCALL_EBUSY)
         fail(143, 0);
+    long pointer_irq_grant = create_grant(irq_space,
+        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, PS2_POINTER_IRQ, 1,
+        ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_RIGHT_MASK);
+    if (pointer_irq_grant < 0)
+        fail(145, 0);
+    /* 第二路也走同一套仲裁：重复要 IRQ 12 必须是 -EBUSY，不是又发一份。 */
+    if (create_grant(irq_space, ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ,
+            PS2_POINTER_IRQ, 1, ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_RIGHT_MASK)
+        != -SYSCALL_EBUSY)
+        fail(146, 0);
+    if (pointer_irq_grant == irq_grant)
+        fail(147, 0);
 
     uint64_t process_rights
         = ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_CREATE_THREAD
@@ -356,7 +415,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (child < 0)
         fail(110, 0);
 
-    /* 三份 leaf 各自 INSTALL：句柄号写进 child 的 boot 结构。 */
+    /* 四份 leaf 各自 INSTALL：句柄号写进 child 的 boot 结构。 */
     long data_handle = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
         (uint64_t)child, (uint64_t)data_grant, 0, 0, 0, 0);
     if (data_handle <= 0)
@@ -369,6 +428,21 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         (uint64_t)child, (uint64_t)irq_grant, 0, 0, 0, 0);
     if (irq_handle <= 0)
         fail(113, child);
+    /*
+     * 同一进程多份 grant：第二个等待者只有在同一个 slot 上才会 -EBUSY，
+     * 不同 slot（IRQ 12）必须装成功。
+     */
+    long pointer_irq_handle =
+        invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
+            (uint64_t)child, (uint64_t)pointer_irq_grant, 0, 0, 0, 0);
+    if (pointer_irq_handle <= 0)
+        fail(114, child);
+    if (pointer_irq_handle == irq_handle)
+        fail(115, child);
+
+    /* 两个线程共享的状态页 + probe 记分页（都由 guest 自己写）。 */
+    (void)map_shared_page(child, CHILD_SHARED_VA, 116);
+    (void)map_shared_page(child, CHILD_PROBE_VA, 117);
 
     /*
      * 事件出口：driver 发、client 收。root 只做组合：它建 endpoint，
@@ -411,11 +485,19 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             .data_handle = (uint64_t)data_handle,
             .status_handle = (uint64_t)status_handle,
             .irq_handle = (uint64_t)irq_handle,
+            .pointer_irq_handle = (uint64_t)pointer_irq_handle,
             .data_port = PS2_DATA_PORT,
             .status_port = PS2_STATUS_PORT,
             .wait_budget_ns = CHILD_IRQ_WAIT_BUDGET_NS,
+            .shared_va = CHILD_SHARED_VA,
         },
         .event_handle = (uint64_t)driver_event,
+        .probe_va = CHILD_PROBE_VA,
+    };
+    launch_thread_t driver_threads[2] = {
+        /* 键盘角色先起：它负责控制器初始化，指针角色等它就绪。 */
+        { .stack_va = CHILD_STACK_VA, .argument1 = ONES_PS2_ROLE_KEYBOARD },
+        { .stack_va = CHILD_STACK2_VA, .argument1 = ONES_PS2_ROLE_POINTER },
     };
     launch_plan_t driver_plan = {
         .process = child,
@@ -423,6 +505,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .image_size = sizeof(child_image),
         .boot = &driver_boot,
         .boot_size = sizeof(driver_boot),
+        .thread_count = 2,
+        .threads = driver_threads,
     };
     launch_child(&driver_plan, 164);
 
@@ -431,7 +515,12 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .event_handle = (uint64_t)client_event,
         .expected_code = 0x1c,
         .wait_budget_ns = CLIENT_WAIT_BUDGET_NS,
-        .reserved = 0,
+        .require_pointer = 1,
+        /* --send-mouse 8,0：客户端要看到解析出的 dx 正好是 8。 */
+        .expected_dx = 8,
+    };
+    launch_thread_t client_threads[1] = {
+        { .stack_va = CHILD_STACK_VA, .argument1 = 0 },
     };
     launch_plan_t client_plan = {
         .process = client,
@@ -439,14 +528,16 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .image_size = sizeof(client_image),
         .boot = &client_boot,
         .boot_size = sizeof(client_boot),
+        .thread_count = 1,
+        .threads = client_threads,
     };
     launch_child(&client_plan, 170);
 
     /*
-     * guest 状态码原样上抛：driver 40/41/42/43/60..70 见 driver.c，
-     * client 70 = 一条事件都没有，72 = 只有 press，73 = 只收到别的键。
-     * 60/65 是这条链路的两级失败：60 = 一次投递都没有（发键没被看到），
-     * 65 = 有投递但配不出 press+release。
+     * guest 状态码原样上抛：driver 40..43/60..79/82..84/100+ 见 driver.c，
+     * client 70 = 一条事件都没有，72 = 只有 press，73 = 只收到别的键，
+     * 76 = 有指针事件但位移恒为 0。
+     * 60/65 与 82/83 是两侧各自的失败：键盘侧没投递/没配出按键，指针侧没投递/没移动。
      */
     uint64_t driver_status = wait_child_exit(child, child_identity,
         CHILD_AUDIT_COOKIE, 180);
@@ -467,7 +558,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 
     /*
      * 撤销的判据是"撤根之后子 leaf 失效"，不是"RELEASE 返回 0"。
-     * driver 退出时端口没有留租约、IRQ 用 ACK_KEEP_MASKED 收尾，后置条件成立。
+     * driver 退出时端口没有留租约、两路 IRQ 都用 ACK_REARM 收尾，后置条件成立。
      */
     if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
                (uint64_t)pio_space, 0, 0, 0, 0, 0))
@@ -478,17 +569,20 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
                (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(144, child);
     expect_revoked(irq_grant, 3);
+    expect_revoked(pointer_irq_grant, 4);
 
     if (invoke(SYSCALL_CAP_CLOSE, endpoint, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)data_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)status_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
+        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pointer_irq_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(128, 0);
 
     static const char message[] =
-        "ones: PS/2 keyboard over resource grants; driver delivered press+release\n";
+        "ones: PS/2 keyboard + pointer over resource grants; both IRQ leaves "
+        "delivered press+release and pointer movement\n";
     (void)invoke(SYSCALL_DEBUG_WRITE, (uint64_t)message,
         sizeof(message) - 1, 0, 0, 0, 0);
     (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
