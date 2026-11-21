@@ -37,6 +37,7 @@ typedef struct child_shared {
 } child_shared_t;
 
 #define CHILD_STAGE_WAITING UINT64_C(1)
+#define CHILD_STAGE_REVOKE_WAIT UINT64_C(2)
 
 #define CHILD_BOOT_MAGIC UINT64_C(0x4f4e4553434c4131) /* "ONESCLA1" */
 #define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e4553434c4133)
@@ -300,6 +301,22 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
                1, 1, 0x02, 0, 0))
         fail(149, child);
 
+    /*
+     * 第一轮中断已确认。等 child 报"又进入阻塞等待"，再撤 IRQ 根空间：
+     * 撤销必须把正在等待的持有者唤醒成 -EKEYREVOKED（element 的撤销后置条件）。
+     */
+    long revoke_now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    if (revoke_now < 0) fail(152, child);
+    uint64_t revoke_deadline = (uint64_t)revoke_now + WAIT_BUDGET_NS;
+    while (shared->stage != CHILD_STAGE_REVOKE_WAIT) {
+        long tick = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+        if (tick < 0 || (uint64_t)tick >= revoke_deadline) break;
+    }
+    if (shared->stage != CHILD_STAGE_REVOKE_WAIT) fail(153, child);
+    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE, (uint64_t)irq_space,
+               0, 0, 0, 0, 0))
+        fail(145, child);
+
     now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
     if (now < 0) fail(122, child);
     zero_experimental_wait_process_wait_descriptor_t wait = {
@@ -353,9 +370,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
      * IRQ 侧同样按"撤根连带 leaf"验证：撤 IRQ 根空间后，leaf 的 DESCRIBE 必须失效。
      * 撤销后置条件在 IRQ 上还要求已 mask（child 收尾用 ACK_KEEP_MASKED）。
      */
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE, (uint64_t)irq_space,
-               0, 0, 0, 0, 0))
-        fail(145, child);
+    /* IRQ 根已在 child 等待期间撤掉（见上），这里只核对 leaf 已失效。 */
     zero_experimental_resource_grant_description_t irq_description = {
         .size = sizeof(irq_description),
         .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,

@@ -12,6 +12,7 @@
 #define CHILD_BOOT_MAGIC UINT64_C(0x4f4e4553434c4131) /* "ONESCLA1" */
 #define CHILD_SHARED_VA UINT64_C(0x4c00000)
 #define CHILD_STAGE_WAITING UINT64_C(1)
+#define CHILD_STAGE_REVOKE_WAIT UINT64_C(2)
 
 /* 与 probe main 共用的一页：child 报"即将进入等待"，并把投递记录写回去。 */
 typedef struct child_shared {
@@ -131,6 +132,22 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused) {
                  delivery.sequence, 0,
                  ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_KEEP_MASKED);
     if (ret != 0) { status = 0x100 + (uint64_t)(-ret); goto finish; }
+    /*
+     * A2-c3-3：撤销必须唤醒正在阻塞的持有者，否则驱动会一直挂到期限。
+     * 这里等的不再是中断，而是父进程撤掉 IRQ 根空间 → 唤醒结果必须是
+     * -EKEYREVOKED，不能是 0（假投递）也不能是 -ETIMEDOUT（没人唤醒）。
+     */
+    status = 44;
+    shared->stage = CHILD_STAGE_REVOKE_WAIT;
+    now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0);
+    if (now < 0) { status = 0x100 + (uint64_t)(-now); goto finish; }
+    request.flags = 0;
+    request.deadline_ns = (uint64_t)now + boot->irq_wait_budget_ns;
+    ret = irq_wait(boot->irq_handle, &request);
+    if (ret != -SYSCALL_EKEYREVOKED) {
+        status = ret < 0 ? 0x100 + (uint64_t)(-ret) : 45;
+        goto finish;
+    }
     status = 0;
 finish:
     invoke(SYSCALL_PROCESS_EXIT, status, 0, 0, 0);
