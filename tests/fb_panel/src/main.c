@@ -127,6 +127,8 @@ typedef struct fb_panel {
     int cursor_drawn;
 
     uint8_t buttons;
+    /* 夹到屏幕边时置位：光标会闪烁，按 Esc 回中间。 */
+    int at_edge;
     uint64_t moves;
     uint64_t button_edges;
     uint64_t key_bytes;
@@ -395,7 +397,7 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
     line_dec(&lines[6], panel->slot_busy);
 
     line_reset(&lines[7]);
-    line_text(&lines[7], "click window; keys a s d w spc ent");
+    line_text(&lines[7], "click window; esc=center; a s d w spc ent");
 }
 
 /* ---------------- 一帧 ---------------- */
@@ -459,11 +461,17 @@ static void render(fb_panel_t *panel, uint64_t now)
         panel->drawn_count++;
     }
 
-    /* 4. 光标十字。 */
+    /*
+     * 4. 光标十字。夹在屏幕边时闪烁：否则"输入还在来、光标不走"看起来像卡死
+     *    （实测 mv 一直在涨，只是位置被夹住了）。Esc 回中间。
+     */
+    uint32_t cursor_rgb = RGB_CURSOR;
+    if (panel->at_edge && ((now / UINT64_C(300000000)) % 2) == 0)
+        cursor_rgb = RGB_TEXT_DIM;
     fill_rect(surface, panel->cursor_x - 7, panel->cursor_y - 1, 15, 3,
-              RGB_CURSOR);
+              cursor_rgb);
     fill_rect(surface, panel->cursor_x - 1, panel->cursor_y - 7, 3, 15,
-              RGB_CURSOR);
+              cursor_rgb);
     fill_rect(surface, panel->cursor_x - 2, panel->cursor_y - 2, 5, 5,
               RGB_CURSOR_CORE);
     panel->drawn_cursor_x = panel->cursor_x;
@@ -499,14 +507,18 @@ static int pointer_sink(void *context, const ones_ps2_event_t *event)
 
     int32_t x = panel->cursor_x + event->dx;
     int32_t y = panel->cursor_y - event->dy; /* IMPS/2 的 Y 向上为正 */
+    int32_t xmax = (int32_t)panel->surface.width - 9;
+    int32_t ymax = (int32_t)panel->surface.height - 9;
+    /* 夹边是正常行为（真机上指针也走不出去），但要让"夹住了"看得见。 */
+    panel->at_edge = x < 8 || y < 8 || x > xmax || y > ymax;
     if (x < 8)
         x = 8;
     if (y < 8)
         y = 8;
-    if ((uint32_t)x > panel->surface.width - 9)
-        x = (int32_t)panel->surface.width - 9;
-    if ((uint32_t)y > panel->surface.height - 9)
-        y = (int32_t)panel->surface.height - 9;
+    if (x > xmax)
+        x = xmax;
+    if (y > ymax)
+        y = ymax;
     panel->cursor_x = x;
     panel->cursor_y = y;
     return 0;
@@ -518,10 +530,17 @@ static int keyboard_sink(void *context, const ones_ps2_event_t *event)
     if (!panel || !event || event->kind != ONES_PS2_EVENT_KIND_KEY)
         return -1;
     panel->key_events++;
-    if (event->flags & ONES_PS2_EVENT_PRESSED)
+    if (event->flags & ONES_PS2_EVENT_PRESSED) {
         panel->key_down++;
-    else
+        /* Esc：把指针送回中间（解码器只认 WASD/空格/Enter/Esc/方向键）。 */
+        if (event->code == 0x76) {
+            panel->cursor_x = (int32_t)panel->surface.width / 2;
+            panel->cursor_y = (int32_t)panel->surface.height / 2;
+            panel->at_edge = 0;
+        }
+    } else {
         panel->key_up++;
+    }
     return 0;
 }
 
