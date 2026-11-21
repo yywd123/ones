@@ -87,15 +87,17 @@
 #define TEXT_HEIGHT (TEXT_LINE_HEIGHT * TEXT_LINES + TEXT_PAD * 2)
 
 /*
- * 帧耗时 sparkline：每帧新增一列，滚动更新，所以只重画一列。
- * 纵轴 0..GRAPH_SPAN_MS；100ms 是 tick 目标（10Hz），画一条虚线一样的淡色行。
+ * 渲染耗时 sparkline：每帧新增一列，滚动更新，所以只重画一列。
+ *
+ * 画的是"这一帧花在绘制上的时间"，不是"两次渲染的间隔"——后者在 idle 时反而是
+ * 最大值（只有 100ms tick 在触发），看起来像"闲着更慢"。纵轴 0..3ms。
  */
 #define GRAPH_X TEXT_X
 #define GRAPH_Y (TEXT_Y + TEXT_HEIGHT + 10)
 #define GRAPH_WIDTH 240
 #define GRAPH_HEIGHT 40
-#define GRAPH_SPAN_MS 200u
-#define GRAPH_TARGET_MS 100u
+#define GRAPH_SPAN_US 3000u   /* 纵轴 0..3ms */
+#define GRAPH_TARGET_US 1000u /* 1ms：超过就值得看一眼 */
 
 #define TRAIL_POINTS 24u
 /* 拖尾最旧的点：绿通道 0x38 起（fb-probe 用 0x20，面板背景大、太暗看不清），
@@ -179,10 +181,9 @@ typedef struct fb_panel {
 
     uint64_t frames;
     uint64_t last_frame_ns;
-    /* sparkline：最近一次渲染到下一次渲染的间隔（毫秒）。 */
+    /* sparkline：最近一帧的绘制耗时（微秒），不是渲染间隔。 */
     uint32_t graph_index;
-    uint32_t graph_last_ms;
-    int graph_have_last;
+    uint32_t graph_last_us;
     int graph_cleared;
 
     uint64_t boot_ns;
@@ -461,31 +462,32 @@ static void copy_text(char *dst, const char *src)
 }
 
 /* 一列柱：先清掉这一列，再按高度画；越界一律夹在框内。 */
-static void draw_graph_column(fb_panel_t *panel, uint32_t ms)
+static void draw_graph_column(fb_panel_t *panel, uint32_t us)
 {
     const fb_surface_t *surface = &panel->surface;
     int32_t x = GRAPH_X + (int32_t)(panel->graph_index % GRAPH_WIDTH);
     fill_rect(surface, x, GRAPH_Y, 1, GRAPH_HEIGHT, RGB_BLACK);
 
-    uint32_t height = ms * GRAPH_HEIGHT / GRAPH_SPAN_MS;
+    uint32_t height = us * GRAPH_HEIGHT / GRAPH_SPAN_US;
     if (height == 0)
         height = 1;
     if (height > GRAPH_HEIGHT)
         height = GRAPH_HEIGHT;
-    uint32_t rgb = ms <= GRAPH_TARGET_MS + 20 ? RGB_GRAPH_OK
-                 : (ms <= GRAPH_TARGET_MS * 2 ? RGB_GRAPH_WARN : RGB_GRAPH_BAD);
+    uint32_t rgb = us <= GRAPH_TARGET_US ? RGB_GRAPH_OK
+                 : (us <= GRAPH_TARGET_US * 3 ? RGB_GRAPH_WARN : RGB_GRAPH_BAD);
     fill_rect(surface, x, GRAPH_Y + GRAPH_HEIGHT - (int32_t)height, 1,
               (int32_t)height, rgb);
     /* 目标线：被柱子盖掉时让柱子赢，所以不重画在上面。 */
-    if ((int32_t)height < GRAPH_HEIGHT - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS
-                / GRAPH_SPAN_MS))
+    if ((int32_t)height < GRAPH_HEIGHT - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_US
+                / GRAPH_SPAN_US))
         fill_rect(surface, x, GRAPH_Y + GRAPH_HEIGHT
-                  - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS / GRAPH_SPAN_MS),
+                  - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_US / GRAPH_SPAN_US),
                   1, 1, RGB_GRAPH_AXIS);
 }
 
 static void render(fb_panel_t *panel, uint64_t now)
 {
+    uint64_t render_start = (uint64_t)clock_ns();
     const fb_surface_t *surface = &panel->surface;
 
     /* 1. 擦掉上一帧画下去的东西：整屏只有这几小块是脏的。 */
@@ -533,18 +535,15 @@ static void render(fb_panel_t *panel, uint64_t now)
                   RGB_BLACK);
         for (int32_t x = 0; x < GRAPH_WIDTH; x += 4)
             fill_rect(surface, GRAPH_X + x, GRAPH_Y + GRAPH_HEIGHT
-                      - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS / GRAPH_SPAN_MS),
+                      - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_US / GRAPH_SPAN_US),
                       2, 1, RGB_GRAPH_AXIS);
         panel->graph_cleared = 1;
     }
-    if (panel->graph_have_last && now > panel->last_frame_ns) {
-        uint64_t delta = now - panel->last_frame_ns;
-        panel->graph_last_ms = (uint32_t)(delta / UINT64_C(1000000));
-        draw_graph_column(panel, panel->graph_last_ms);
-        panel->graph_index++;
-    }
-    panel->graph_have_last = 1;
-
+    /* 这一帧的绘制耗时（微秒）→ 一列柱；idle 时低、改动多时略高。 */
+    panel->graph_last_us = (uint32_t)(((uint64_t)clock_ns() - render_start)
+                                      / UINT64_C(1000));
+    draw_graph_column(panel, panel->graph_last_us);
+    panel->graph_index++;
     /*
      * 4. 光标十字。夹在屏幕边时闪烁：否则"输入还在来、光标不走"看起来像卡死
      *    （实测 mv 一直在涨，只是位置被夹住了）。Esc 回中间。
