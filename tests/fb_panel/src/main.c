@@ -71,6 +71,10 @@
 #define RGB_TITLE UINT32_C(0x40c0ff)
 #define RGB_TEXT UINT32_C(0xc8d8e8)
 #define RGB_TEXT_DIM UINT32_C(0x8090a0)
+#define RGB_GRAPH_OK UINT32_C(0x30d060)
+#define RGB_GRAPH_WARN UINT32_C(0xe0c020)
+#define RGB_GRAPH_BAD UINT32_C(0xe04040)
+#define RGB_GRAPH_AXIS UINT32_C(0x304050)
 
 /* 文字面板：固定位置 + 固定行数，每帧整块清黑再画。 */
 #define TEXT_X 16
@@ -81,6 +85,17 @@
 #define TEXT_LINE_HEIGHT 18
 #define TEXT_WIDTH (ONES_FONT_WIDTH * TEXT_COLUMNS + TEXT_PAD * 2)
 #define TEXT_HEIGHT (TEXT_LINE_HEIGHT * TEXT_LINES + TEXT_PAD * 2)
+
+/*
+ * 帧耗时 sparkline：每帧新增一列，滚动更新，所以只重画一列。
+ * 纵轴 0..GRAPH_SPAN_MS；100ms 是 tick 目标（10Hz），画一条虚线一样的淡色行。
+ */
+#define GRAPH_X TEXT_X
+#define GRAPH_Y (TEXT_Y + TEXT_HEIGHT + 10)
+#define GRAPH_WIDTH 240
+#define GRAPH_HEIGHT 40
+#define GRAPH_SPAN_MS 200u
+#define GRAPH_TARGET_MS 100u
 
 #define TRAIL_POINTS 24u
 /* 拖尾最旧的点：绿通道 0x38 起（fb-probe 用 0x20，面板背景大、太暗看不清），
@@ -164,6 +179,11 @@ typedef struct fb_panel {
 
     uint64_t frames;
     uint64_t last_frame_ns;
+    /* sparkline：最近一次渲染到下一次渲染的间隔（毫秒）。 */
+    uint32_t graph_index;
+    uint32_t graph_last_ms;
+    int graph_have_last;
+    int graph_cleared;
 
     uint64_t boot_ns;
     uint64_t init_ns;
@@ -440,6 +460,30 @@ static void copy_text(char *dst, const char *src)
     *dst = 0;
 }
 
+/* 一列柱：先清掉这一列，再按高度画；越界一律夹在框内。 */
+static void draw_graph_column(fb_panel_t *panel, uint32_t ms)
+{
+    const fb_surface_t *surface = &panel->surface;
+    int32_t x = GRAPH_X + (int32_t)(panel->graph_index % GRAPH_WIDTH);
+    fill_rect(surface, x, GRAPH_Y, 1, GRAPH_HEIGHT, RGB_BLACK);
+
+    uint32_t height = ms * GRAPH_HEIGHT / GRAPH_SPAN_MS;
+    if (height == 0)
+        height = 1;
+    if (height > GRAPH_HEIGHT)
+        height = GRAPH_HEIGHT;
+    uint32_t rgb = ms <= GRAPH_TARGET_MS + 20 ? RGB_GRAPH_OK
+                 : (ms <= GRAPH_TARGET_MS * 2 ? RGB_GRAPH_WARN : RGB_GRAPH_BAD);
+    fill_rect(surface, x, GRAPH_Y + GRAPH_HEIGHT - (int32_t)height, 1,
+              (int32_t)height, rgb);
+    /* 目标线：被柱子盖掉时让柱子赢，所以不重画在上面。 */
+    if ((int32_t)height < GRAPH_HEIGHT - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS
+                / GRAPH_SPAN_MS))
+        fill_rect(surface, x, GRAPH_Y + GRAPH_HEIGHT
+                  - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS / GRAPH_SPAN_MS),
+                  1, 1, RGB_GRAPH_AXIS);
+}
+
 static void render(fb_panel_t *panel, uint64_t now)
 {
     const fb_surface_t *surface = &panel->surface;
@@ -482,6 +526,24 @@ static void render(fb_panel_t *panel, uint64_t now)
         panel->drawn_y[panel->drawn_count] = y;
         panel->drawn_count++;
     }
+
+    /* 4. 帧耗时 sparkline：第一次整块清掉（固件残留），之后每帧只推一列。 */
+    if (!panel->graph_cleared) {
+        fill_rect(surface, GRAPH_X, GRAPH_Y, GRAPH_WIDTH, GRAPH_HEIGHT,
+                  RGB_BLACK);
+        for (int32_t x = 0; x < GRAPH_WIDTH; x += 4)
+            fill_rect(surface, GRAPH_X + x, GRAPH_Y + GRAPH_HEIGHT
+                      - (int32_t)(GRAPH_HEIGHT * GRAPH_TARGET_MS / GRAPH_SPAN_MS),
+                      2, 1, RGB_GRAPH_AXIS);
+        panel->graph_cleared = 1;
+    }
+    if (panel->graph_have_last && now > panel->last_frame_ns) {
+        uint64_t delta = now - panel->last_frame_ns;
+        panel->graph_last_ms = (uint32_t)(delta / UINT64_C(1000000));
+        draw_graph_column(panel, panel->graph_last_ms);
+        panel->graph_index++;
+    }
+    panel->graph_have_last = 1;
 
     /*
      * 4. 光标十字。夹在屏幕边时闪烁：否则"输入还在来、光标不走"看起来像卡死
