@@ -94,7 +94,11 @@
 #define MIN_FRAME_NS UINT64_C(25000000)
 
 /* 一次投递里最多读这么多字节：i8042 缓冲有限，够读干一次突发即可。 */
-#define DRAIN_LIMIT 16u
+/*
+ * 一次投递要读干缓冲。16 太小：连续移动会一次排进几十字节，剩下的留在
+ * i8042 里而边沿已经用掉，之后就再没有中断来取——鼠标表现为"永久停住"。
+ */
+#define DRAIN_LIMIT 256u
 
 typedef struct fb_surface {
     volatile unsigned char *base;
@@ -138,6 +142,9 @@ typedef struct fb_panel {
     uint64_t key_noev;
     uint8_t last_scan;
     int have_scan;
+
+    /* 不在中断路径上读到的字节数：用来观察"缓冲里攒着没人取"的情况。 */
+    uint64_t polled_bytes;
 
     uint64_t deliveries_key;
     uint64_t deliveries_mouse;
@@ -647,6 +654,45 @@ static int irq_wait(long grant, uint64_t deadline, int nonblock)
 }
 
 /*
+ * 读干控制器缓冲，按 AUX 位把字节分给指针/键盘。
+ * 中断路径与每个 tick 都调用：中断丢一个边沿时，tick 还能把缓冲里剩的字节取走。
+ */
+static unsigned poll_controller(fb_panel_t *panel,
+                                ones_ps2_controller_t *controller,
+                                ones_ps2_pointer_t *pointer,
+                                ones_ps2_keyboard_t *keyboard, int from_irq)
+{
+    unsigned taken_total = 0;
+    for (unsigned i = 0; i < DRAIN_LIMIT; i++) {
+        uint8_t byte = 0;
+        int aux = 0;
+        int taken = ones_ps2_take(controller, &byte, &aux);
+        if (taken < 0)
+            fail(155);
+        if (taken == 0)
+            break;
+        taken_total++;
+        if (aux) {
+            (void)ones_ps2_pointer_byte(pointer, byte, pointer_sink, panel);
+        } else {
+            panel->key_bytes++;
+            panel->last_scan = byte;
+            panel->have_scan = 1;
+            /*
+             * 生产解码器只认第一消费者的键集（a/s/d/w/空格/Enter/Esc/方向键），
+             * 其余字节返回 0 或负值：它们是"没有事件"，不是解析错误。
+             */
+            if (ones_ps2_keyboard_byte(keyboard, byte, keyboard_sink, panel)
+                    <= 0)
+                panel->key_noev++;
+        }
+    }
+    if (!from_irq && taken_total)
+        panel->polled_bytes += taken_total;
+    return taken_total;
+}
+
+/*
  * 读一条投递记录、读干控制器缓冲、ACK+REARM。count_keyboard 决定这次
  * 投递记在哪一列（两路 IRQ 共用一条 i8042 输出缓冲，字节按 AUX 位路由）。
  */
@@ -672,29 +718,7 @@ static void handle_delivery(fb_panel_t *panel, ones_ps2_controller_t *controller
     if (delivery.coalesced > 1)
         panel->missed += delivery.coalesced - 1;
 
-    for (unsigned i = 0; i < DRAIN_LIMIT; i++) {
-        uint8_t byte = 0;
-        int aux = 0;
-        int taken = ones_ps2_take(controller, &byte, &aux);
-        if (taken < 0)
-            fail(155);
-        if (taken == 0)
-            break;
-        if (aux) {
-            (void)ones_ps2_pointer_byte(pointer, byte, pointer_sink, panel);
-        } else {
-            panel->key_bytes++;
-            panel->last_scan = byte;
-            panel->have_scan = 1;
-            /*
-             * 生产解码器只认第一消费者的键集（a/s/d/w/空格/Enter/Esc/方向键），
-             * 其余字节返回 0 或负值：它们是"没有事件"，不是解析错误。
-             */
-            if (ones_ps2_keyboard_byte(keyboard, byte, keyboard_sink, panel)
-                    <= 0)
-                panel->key_noev++;
-        }
-    }
+    poll_controller(panel, controller, pointer, keyboard, 1);
 
     if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ACK, (uint64_t)grant,
             delivery.sequence, 0, ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM,
@@ -948,6 +972,12 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         }
 
         now = (uint64_t)clock_ns();
+        /*
+         * 每个 tick 都扫一遍缓冲：中断可能丢边沿（edge 触发的 IRQ 一旦被用掉，
+         * 后续字节不会自己再举一次），只靠中断取字节会让鼠标永久停住。
+         */
+        if (poll_controller(&panel, &controller, &pointer, &keyboard, 0))
+            touched = 1;
         if (now >= next_tick) {
             next_tick += TICK_NS;
             if (next_tick <= now)

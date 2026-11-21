@@ -11,7 +11,12 @@
 /* 有投递却没字节：初始化期间被锁存的边沿，有界重试后仍不行才算失败。 */
 #define ONES_PS2_MAX_SPURIOUS 8u
 /* 一次投递最多读走的字节数；给足前缀 + 成对按键 + 一个鼠标包，又不无限循环。 */
-#define ONES_PS2_MAX_BYTES_PER_DELIVERY 8u
+/*
+ * 一次投递最多读多少字节。8 太小：连续移动会一次排进几十字节，剩下的留在
+ * i8042 里而边沿已经用掉，设备就永久停住（面板里实测 mv 停在 15 不再涨）。
+ * 127 是"imm8 里最大又不改变指令长度"的取值——子进程映像正好卡在 4096 这一页。
+ */
+#define ONES_PS2_MAX_BYTES_PER_DELIVERY 127u
 
 static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
                    uint64_t d, uint64_t e, uint64_t f)
