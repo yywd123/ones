@@ -143,6 +143,13 @@ typedef struct fb_panel {
     uint64_t missed;
     uint64_t slot_busy;
 
+    /*
+     * 上一帧真正画上去的每行文本：内容没变的行不擦不画。
+     * 整块清屏再整块重画会在扫出时闪（10Hz 肉眼可见）。
+     */
+    char shown[TEXT_LINES][TEXT_COLUMNS + 2];
+    int shown_valid;
+
     uint64_t frames;
     uint64_t last_frame_ns;
 
@@ -393,6 +400,22 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
 
 /* ---------------- 一帧 ---------------- */
 
+static int same_text(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static void copy_text(char *dst, const char *src)
+{
+    while (*src)
+        *dst++ = *src++;
+    *dst = 0;
+}
+
 static void render(fb_panel_t *panel, uint64_t now)
 {
     const fb_surface_t *surface = &panel->surface;
@@ -405,16 +428,23 @@ static void render(fb_panel_t *panel, uint64_t now)
         fill_rect(surface, panel->drawn_cursor_x - 8,
                   panel->drawn_cursor_y - 8, 17, 17, RGB_BLACK);
 
-    /* 2. 文字面板：整块清黑再画，行内容每帧都可能变。 */
-    fill_rect(surface, TEXT_X, TEXT_Y, TEXT_WIDTH, TEXT_HEIGHT, RGB_BLACK);
+    /* 2. 文字面板：只擦/重画内容变了的行，避免整块清屏造成的闪烁。 */
     text_line_t lines[TEXT_LINES];
     build_lines(panel, now, lines);
-    for (uint32_t i = 0; i < TEXT_LINES; i++)
+    for (uint32_t i = 0; i < TEXT_LINES; i++) {
+        if (panel->shown_valid && same_text(panel->shown[i], lines[i].text))
+            continue;
+        fill_rect(surface, TEXT_X + TEXT_PAD,
+                  TEXT_Y + TEXT_PAD + (int32_t)(i * TEXT_LINE_HEIGHT),
+                  TEXT_WIDTH - TEXT_PAD * 2, TEXT_LINE_HEIGHT, RGB_BLACK);
         draw_line(surface, TEXT_X + TEXT_PAD,
                   TEXT_Y + TEXT_PAD + (int32_t)(i * TEXT_LINE_HEIGHT),
                   &lines[i], i == 0 ? RGB_TITLE
                                     : (i == TEXT_LINES - 1 ? RGB_TEXT_DIM
                                                            : RGB_TEXT));
+        copy_text(panel->shown[i], lines[i].text);
+    }
+    panel->shown_valid = 1;
 
     /* 3. 拖尾：age 0 最新，颜色最亮。 */
     panel->drawn_count = 0;

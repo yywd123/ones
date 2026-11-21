@@ -70,7 +70,9 @@ def main():
                              "fb-probe 是一次性探针）")
     parser.add_argument("--kernel-rebuild", action="store_true")
     parser.add_argument("--no-build", action="store_true", help="复用上次的 bundle")
-    parser.add_argument("--display", default="gtk", help="QEMU display backend（默认 gtk）")
+    parser.add_argument("--display", default="gtk,grab-on-hover=on",
+                        help="QEMU display backend（默认 gtk 且悬停即抓指针；"
+                             "PS/2 是相对坐标，不抓指针一碰窗口边缘就不动了）")
     args = parser.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -108,7 +110,8 @@ def main():
         "-no-reboot",
     ]
     print("""
-起 QEMU（窗口里点一下再动鼠标，PS/2 鼠标才会被 grab）。
+起 QEMU：鼠标悬停在窗口上就会 grab（PS/2 是相对坐标，不 grab 时指针到窗口边缘
+就收不到位移）；Ctrl+Alt+G 可手动切换 grab。
   Ctrl+C 结束。
   串口日志: %s
   COM2 日志: %s
