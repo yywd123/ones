@@ -142,6 +142,9 @@ typedef struct fb_panel {
     uint64_t key_noev;
     uint8_t last_scan;
     int have_scan;
+    /* 最近按下的 4 个键码（Set 2），让"输入到底有没有到"一眼可见。 */
+    uint8_t hist[4];
+    uint32_t hist_count;
 
     /* 不在中断路径上读到的字节数：用来观察"缓冲里攒着没人取"的情况。 */
     uint64_t polled_bytes;
@@ -345,6 +348,18 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
     line_dec(&lines[0], panel->surface.height);
     line_char(&lines[0], 'x');
     line_dec(&lines[0], (uint64_t)panel->surface.bytes * 8);
+    line_text(&lines[0], "  keys ");
+    if (panel->hist_count == 0) {
+        line_text(&lines[0], "--");
+    } else {
+        uint32_t shown = panel->hist_count < 4 ? panel->hist_count : 4;
+        for (uint32_t i = 0; i < shown; i++) {
+            uint32_t index = (panel->hist_count - shown + i) % 4;
+            if (i)
+                line_text(&lines[0], ".");
+            line_hex(&lines[0], panel->hist[index], 2);
+        }
+    }
 
     line_reset(&lines[1]);
     line_text(&lines[1], "boot ");
@@ -540,6 +555,8 @@ static int keyboard_sink(void *context, const ones_ps2_event_t *event)
     if (event->flags & ONES_PS2_EVENT_PRESSED) {
         panel->key_down++;
         /* Esc：把指针送回中间（解码器只认 WASD/空格/Enter/Esc/方向键）。 */
+        panel->hist[panel->hist_count % 4] = (uint8_t)(event->code & 0xFF);
+        panel->hist_count++;
         if (event->code == 0x76) {
             panel->cursor_x = (int32_t)panel->surface.width / 2;
             panel->cursor_y = (int32_t)panel->surface.height / 2;
