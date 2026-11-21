@@ -439,7 +439,7 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
     line_dec(&lines[6], panel->slot_busy);
 
     line_reset(&lines[7]);
-    line_text(&lines[7], "click window; esc=center; a s d w spc ent");
+    line_text(&lines[7], "click window; esc=center; any key shown");
 }
 
 /* ---------------- 一帧 ---------------- */
@@ -761,8 +761,12 @@ static unsigned poll_controller(fb_panel_t *panel,
              * 生产解码器只认第一消费者的键集（a/s/d/w/空格/Enter/Esc/方向键），
              * 其余字节返回 0 或负值：它们是"没有事件"，不是解析错误。
              */
+            /*
+             * 只有"非法帧"才算 noev。返回 0 是 0xF0/0xE0 这类前缀字节，属于正常分帧，
+             * 把它算进来会让人以为按键被吃掉（m/q/z 现在都是有效事件）。
+             */
             if (ones_ps2_keyboard_byte(keyboard, byte, keyboard_sink, panel)
-                    <= 0)
+                    < 0)
                 panel->key_noev++;
         }
     }

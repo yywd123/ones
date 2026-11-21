@@ -61,9 +61,14 @@ int main(void)
     assert(ones_ps2_keyboard_byte(&keyboard, 0x1c, sink, &state) == 1);
     assert(state.count == 2 && state.events[1].flags == 0
         && state.events[1].sequence == 1);
-    /* 4. 未知键（0x32 不在第一消费者键集）不产生事件，也不算错误。 */
-    assert(ones_ps2_keyboard_byte(&keyboard, 0x32, sink, &state) == 0);
-    assert(state.count == 2 && keyboard.dropped == 0);
+    /* 4. 任何键码都产事件：0x32（m）以前被白名单吃掉，现在必须出来。 */
+    assert(ones_ps2_keyboard_byte(&keyboard, 0x32, sink, &state) == 1);
+    assert(state.count == 3 && state.events[2].code == 0x32
+        && state.events[2].flags == ONES_PS2_EVENT_PRESSED);
+    /* 扩展键：0xE0 前缀后是 0x100|byte。 */
+    assert(ones_ps2_keyboard_byte(&keyboard, 0xe0, sink, &state) == 0);
+    assert(ones_ps2_keyboard_byte(&keyboard, 0x4d, sink, &state) == 1);
+    assert(state.count == 4 && state.events[3].code == 0x14d);
 
     /* 5. release 交付失败 → 下一次喂字节先补发 synthesized release。 */
     memset(&keyboard, 0, sizeof(keyboard));

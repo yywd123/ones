@@ -31,17 +31,26 @@ int ps2_key_byte(struct ps2_keyboard *k, uint8_t byte, struct ps2_key *event) {
         k->release = 1;
         return 0;
     }
+    /*
+     * 0xFA/0xFE/0xFC/0xFD/0xEE 是控制器对命令的回复，不是按键；它们不该被送进
+     * 解析器（decode.h 早就写了这条），万一送进来了也按非法帧丢掉。
+     */
+    if (byte >= 0xf0 || byte == 0) {
+        /* 非法帧：连同可能残留的 0xE0/0xF0 状态一起清掉，别污染下一个字节。 */
+        ps2_keyboard_reset(k);
+        return -1;
+    }
+    /*
+     * 帧结束：任何普通字节都产出一个键事件。
+     *
+     * 这里只管"帧"（0xE0 扩展前缀、0xF0 断码、0xE1 Pause 序列），不管"键义"——
+     * 早先版本带一份 WASD/空格/Enter/Esc/方向键的白名单，那是第一消费者只需要
+     * 那几个键时的作用域残留；换别的消费者（面板、shell）就会把按键全吃掉。
+     * 键义映射交给消费者：记录里的 code 是 16 位，扩展键用 0x100|byte。
+     */
     uint16_t code = (k->extended ? 0x100 : 0) | byte;
     bool pressed = !k->release;
     ps2_keyboard_reset(k);
-    /* 第一消费者所需子集：WASD、空格、Enter、Esc及方向键。未知字节不猜。 */
-    switch (code) {
-    case 0x1c: case 0x1b: case 0x23: case 0x1d:
-    case 0x29: case 0x5a: case 0x76:
-    case 0x175: case 0x172: case 0x16b: case 0x174:
-        *event = (struct ps2_key){ .code = code, .pressed = pressed };
-        return 1;
-    default:
-        return -1;
-    }
+    *event = (struct ps2_key){ .code = code, .pressed = pressed };
+    return 1;
 }
