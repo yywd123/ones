@@ -783,3 +783,74 @@ client `da6a00bb…`（567 B）。证据目录 `out/smoke-ps2-mouse6/`（正向�
 
 未覆盖：按钮（QEMU 注入只用了 rel）、滚轮/4 字节包、真机、一次投递里键鼠字节交错的极端时序。
 `tests/test_ps2_pointer.py` 覆盖了错位/半包/溢出/空包，但那只证解析规则，不证硬件时序。
+
+## ONS-004-B 显存状态面板：MMIO grant 的第一个真实消费者
+
+把"往显存画东西"这条链路走通，用的全是公开 ABI：`ROOT_OPEN(MMIO)` → `CREATE` → `MMIO_MAP`
+写显存，没有任何 claim、没有 Kernel 设备 backend、没有改 Zero。
+
+链路（`tests/fb_probe/src/main.c`，全部在 root 内；child 只读统计页）：
+
+1. **PCI 事实**：catalog 打开 MCFG window → 映射 2 MiB ECAM → 枚举 bus0 找到
+   `1234:1111/0x030000` → 从 BAR0 读 linear framebuffer 的物理基址（页对齐校验，不硬编码）。
+2. **模式事实**：Bochs VBE DISPI 在 I/O 端口 `0x1CE`(索引)/`0x1CF`(数据)。PIO 根空间 → CREATE
+   一段 4 字节窗口 → 读 ID 寄存器确认访问宽度（先试 16 位；ID 不是 `0xB0C*` 才退回按字节读
+   低/高字节），再读 `xres/yres/bpp/enable`。这次跑出来是 **1280x800x32**——正是"不能假设
+   1024x768"的那个理由。
+3. **显存**：`CREATE(MMIO, BAR0 base, ceil(pitch*yres/4K))`（只申请真正要写的那一段，不是整个
+   16 MiB）→ DESCRIBE 回读 base/length/rights/parent_slot → `MMIO_MAP` 到 `0x60000000`。
+4. **输入**：PIO leaf `0x60`/`0x64` + IRQ 12 leaf；`ones_ps2_controller_init(..., POINTER)` 只做
+   指针消费者（开 AUX、清键盘中断位、不碰扫描码），单线程 `IRQ_WAIT → DELIVERY_READ →
+   读干缓冲 → 指针包解析 → ACK+REARM`。
+5. **画**：每个真实位移重画一帧。面板三行方块 = ISR 投递数 / 指针事件数 / 已画帧数；最近 24 点
+   的拖尾（越旧越暗）；光标十字（15×15，中心 5×5 白）。起点是 `(width/2, height*3/4)`。
+
+判据（坐标可预测，因为注入是 dx=8 重复 N 次）：
+
+| 断言 | 绿（`--send-mouse 8,0`） | 红证人（同 build 不注入） | 红证人（`--expect-no-mouse`，不注入） |
+|---|---|---|---|
+| guest 终态 | `thread-exit` | `process-exit` `0xaa`（170 = moves==0） | `thread-exit` |
+| moves / frames | 12 / 12 | 未到判据 | 0 / 0 |
+| cursor_x | `640 + 8*12 = 736` | — | — |
+| 像素（从显存读回） | 十字中心白、`(cx+5,cy)` 黄、最新拖尾点 `(cx-8,cy)`、三行首块各自颜色 | — | 起点/面板位置都不是我们的颜色 |
+| 共享页 | 另一个进程只读该页，逐字段核对后退出 0 | — | 同一进程核对 0/0 |
+
+证据：
+
+- `out/smoke-fb-green/frame.ppm` + `frame.png`（1280×800）、`frame-check.txt`：外部判读脚本
+  `tools/fb_frame_check.py` 只依赖这一帧，自己算出 `cursor_x == width/2 + 8*moves == 736`、
+  三行各 12 块、11 个拖尾点逐个像素颜色都对。`panel-zoom.png` / `cursor-zoom.png` 是放大图。
+- `out/smoke-fb-red/frame.ppm` + `frame.png` + `frame-check.txt`（`--expect-blank`：整帧没有
+  面板方块、没有任何光标像素）。
+- `out/smoke-fb-nomouse-greenbuild/`：同一个 `root.bnd` 只去掉注入，`main_status=0xaa`。
+
+命令：
+
+    python3 tools/export_abi.py --zero ../zero --consumer device --output out/abi-device
+    python3 tools/build.py --abi out/abi-device --packer ../zero/scripts/pack-root-bundle.py \
+        --program fb-probe --cc gcc --output out/build-fb-panel
+    python3 tools/build.py --abi out/abi-device --packer ../zero/scripts/pack-root-bundle.py \
+        --program fb-probe --expect-no-mouse --cc gcc --output out/build-fb-panel-nomouse
+    python3 tools/smoke.py --zero ../zero \
+        --kernel ../zero/output/scaffold-results/debug/20261121T062524.664807Z-debug-445877/build-inputs \
+        --firmware /usr/share/ovmf/OVMF.fd --build out/build-fb-panel \
+        --output out/smoke-fb-green --send-mouse "8,0" --screendump frame.ppm
+    python3 tools/fb_frame_check.py out/smoke-fb-green/frame.ppm --expect-moves 12
+    python3 tools/fb_frame_check.py out/smoke-fb-red/frame.ppm --expect-blank
+
+identity：kernel build-inputs `d6b668fa…`（`production-generic-vtd-deny-all`，仓库 commit
+`e6714ee` clean，EFI `562dbda5…`）；`root.bnd` 绿 `40c3d99d…` / 红 `5b3241cb…`；child `3d32ade2…`
+（482 B，只读统计页）。root `init.elf` 22 KB。
+
+本切片发现的两条契约事实（不是 Kernel bug，写下来免得下一个人重踩）：
+
+- **同一个 memory object 在同一 address space 里只能映射一次**（`memory_object_map_validate` →
+  `memory_object_mapping_conflicts_unlocked` 返回 `-EBUSY`）。所以"把结果写进共享页再读回来"
+  不能靠自己的第二个 VA，必须真的给另一个进程 —— 这就是 child 存在的唯一理由。
+- **PIO grant 按字节记账，而 DISPI 寄存器是字宽访问**。`0x1CE` 长度 2 的窗口表达不了
+  "在 `0x1CF` 读一个 16 位值"（offset 1 + width 2 越界），最小可用窗口是 `0x1CE` 长度 4
+  （`0x1D0/0x1D1` 是宽度填充）。要收窄这条授权，得先给 PIO grant 加"按端口对齐的宽度"语义，
+  那是 ABI 决定，本切片没有动。
+
+未覆盖：显式设置显示模式（仍是固件选定的 1280×800）、按钮/滚轮、跨 direct-map 窗口边界的
+BAR、以及"收窄到 2 字节的 DISPI 授权"（需要先定 PIO 宽度语义）。

@@ -24,8 +24,10 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe", "fb-probe"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
+    parser.add_argument("--expect-no-mouse", action="store_true",
+                        help="fb-probe 红证人：不注入鼠标时必须一次都不画")
     parser.add_argument("--bad-rights", action="store_true")
     parser.add_argument("--peer-death", action="store_true")
     parser.add_argument("--bad-peer-death", action="store_true")
@@ -35,6 +37,8 @@ def main():
     args = parser.parse_args()
     if args.bad_rights and args.program not in ("ipc-probe", "device-claim"):
         parser.error("--bad-rights requires ipc-probe or device-claim")
+    if args.expect_no_mouse and args.program != "fb-probe":
+        parser.error("--expect-no-mouse requires fb-probe")
     if args.peer_death and args.program != "ipc-probe":
         parser.error("--peer-death requires ipc-probe")
     if args.bad_peer_death and not args.peer_death:
@@ -55,6 +59,8 @@ def main():
              "-I" + str(abi / "include"), "-MMD"]
     if args.bad_expectation:
         flags += ["-DONES_BAD_EXPECTATION=1"]
+    if args.expect_no_mouse:
+        flags += ["-DONES_FB_EXPECT_NO_MOUSE=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S",
         ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
     if args.program in ("uacpi", "firmware-probe", "device-claim", "ps2-probe"):
@@ -114,6 +120,20 @@ def main():
         child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
+    elif args.program == "fb-probe":
+        # 没有 guest 驱动子进程：PCI 事实、grant、显存绘制与指针中断都在 root 里。
+        sources[2] = ROOT / "tests/fb_probe/src/main.c"
+        # 直接复用生产 PS/2 控制器与指针包解析器（不是在 probe 里复写一份）。
+        sources += [ROOT / "drivers/ps2/src/ps2_capability.c",
+            ROOT / "drivers/ps2/src/controller.c",
+            ROOT / "drivers/ps2/src/pointer.c"]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        declared_private = [ROOT / "tests/fb_probe/src/fb_probe_boot.h"]
+        # 唯一一个 guest：只读统计页，核对 root 写回的数字。
+        child_sources = [ROOT / "tests/fb_probe/src/child.c",
+            ROOT / "tests/process_probe/src/child.ld",
+            ROOT / "tests/process_probe/src/start.S"]
+        child_extra = [ROOT / "runtime/src/syscall.c"]
     elif args.program not in ("initial", "uacpi"):
         sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
@@ -231,6 +251,7 @@ def main():
                           sources + [linker]
                           + [item for child in children for item in child["sources"] + child["extra"]]},
               "program": args.program, "bad_expectation": args.bad_expectation,
+              "expect_no_mouse": args.expect_no_mouse,
               "bad_rights": args.bad_rights, "peer_death": args.peer_death,
               "bad_peer_death": args.bad_peer_death,
               "peer_waiter": args.peer_waiter,
