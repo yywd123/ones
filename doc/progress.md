@@ -854,3 +854,64 @@ identity：kernel build-inputs `d6b668fa…`（`production-generic-vtd-deny-all`
 
 未覆盖：显式设置显示模式（仍是固件选定的 1280×800）、按钮/滚轮、跨 direct-map 窗口边界的
 BAR、以及"收窄到 2 字节的 DISPI 授权"（需要先定 PIO 宽度语义）。
+
+## ONS-004-B2 交互式显存面板 fb-panel：一直运行、10Hz 重画、按键也进来
+
+fb-probe 是**一次性探针**：断言跑到 `THREAD_EXIT` 就结束，窗口停在最后一帧，看起来像
+"卡死不更新"。`fb-panel` 是同一条链路的交互版本：开窗口后永不退出，约 10Hz 重画一帧，
+把实时状态用 8x16 点阵打到屏幕上，鼠标十字与拖尾继续跟着真实 PS/2 事件走。
+
+程序在 `tests/fb_panel/src/main.c`（`--program fb-panel`），与 fb-probe 的差别只有三处：
+
+1. **没有 guest 子进程**：不写统计页、不做断言，因此`child.bin`不存在，`root.bnd`也与
+   fb-probe 不同（`test_fb_panel` 钉住这两点，漏掉 build.py 分支时会链接 init main 而构建仍绿）。
+2. **键鼠同主**：PIO `0x60`/`0x64` + IRQ 1(键盘) + IRQ 12(指针) 两条 leaf，
+   `ones_ps2_controller_init(..., KEYBOARD|POINTER)`；一次投递读干共用缓冲，按 AUX 位路由。
+   键盘解析复用生产 `keyboard.c`/`decode.c`，所以事件只覆盖第一消费者的键集
+   （a/s/d/w/空格/Enter/Esc/方向键）；面板把没产出事件的字节计为 `noev`，不假装支持全键盘。
+3. **10Hz 时间轴**：`CLOCK_MONOTONIC` 的绝对 deadline 做 tick，显示 `boot/init/up`、
+   `frames/fps/miss`、`kbd scan/dn/up/raw`、`mse x/y/b/be/mv`、`irq kbd/mse/ack`、`trail/noev/busy`。
+   绘制只碰脏区：擦上一帧的拖尾点与光标 17x17，清文字面板（352x160），再画 8 行字、
+   24 点拖尾（绿通道 0x38→0xE0）、15x15 十字。
+
+### 交互模式的验收（没有 exit code，只能看像素）
+
+临时脚本（不提交）起 qemu + QMP，注入 `input-send-event rel`、`btn`、`send-key`，隔几秒
+screendump 两张 PPM，再 quit。证据在 `out/fb-panel-evidence/`：
+
+| 判据 | frame1 | frame2 |
+|---|---|---|
+| 文字可读 | 8 行 8x16 全部可读（1280x800x32） | 同 |
+| `up / frames` | 4.7s / 47 | 10.2s / 109 |
+| `kbd` | scan=23 ev=6 dn=3 up=3 | scan=1D ev=10 dn=5 up=5 |
+| `mse` | x=0784 y=0672 b=0 be=0 mv=6 | x=0874 y=0660 b=0 be=2 mv=12 |
+| `irq` | kbd=3 mse=6 ack=9 | kbd=6 mse=14 ack=20 |
+| `trail` | 6 pts | 12 pts（12 个 3x3 点，绿 144→224） |
+| 两帧差异 | — | 2757 像素，bbox (73,43)-(881,679) |
+
+中间 3.5s 完全没有输入，帧数仍然从 47 走到 109 —— 自动重画不是靠输入触发的。
+
+```
+python3 tools/build.py --abi out/abi-device --packer ../zero/scripts/pack-root-bundle.py \
+    --program fb-panel --cc gcc --output out/build-fb-panel-new
+python3 /tmp/fb_panel_accept.py ../zero/output/scaffold-results/debug/<run>/build-inputs \
+    out/build-fb-panel-new out/fb-panel-evidence
+```
+
+identity：kernel build-inputs `20261121T062524.664807Z-debug-445877`（`production-generic-vtd-deny-all`，
+EFI `562dbda5…`），`root.bnd` `da56a575…`，`init.elf` `512e946b…`（22 KB）。
+fb-probe 未改：同一 ABI 快照重建的 `root.bnd` 与绿证据 `40c3d99d…` **逐字节相同**，
+所以 headless 行为不变；`python3 -m unittest discover -s tests` 35 个测试全绿。
+
+### 两条本轮踩到的契约事实
+
+- **`IRQ_WAIT` 超时之后不能立刻在同一个 slot 上重挂**：deadline 到期只
+  `wait_operation_complete`，slot 上的 waiter 要等内核 reaper（空闲循环）跑过才摘
+  （`resource_grant_irq.c` 的 `grant_irq_wait_deadline_expire` 注释就是这么写的）。
+  第一次实现每 100ms 超时后立刻重挂，第二个 tick 就拿到 `-EBUSY`，面板在起点附近停住
+  （实测 `main_status=0xb0` = 160 + 16，即 `fail(160 + 16)`）。正确形状是**两路 IRQ 轮换**：
+  超时后换另一路阻塞一次，那次阻塞让 CPU 空闲、reaper 随手把上一路摘掉；delivery 路径先摘
+  waiter 再唤醒，不需要轮换。面板把 `-EBUSY` 计成 `busy` 而不是失败。
+- **`CLOCK_MONOTONIC` 的 0 点不是机器复位**：QEMU 的 HPET 主计数器在启用前不计数，
+  所以 `ones_init` 入口读到的只有 ~0.21s，而 qemu 起到画面约 4.5s。"启动耗时"因此拆成
+  `boot`（内核时钟源起点→入口，不等于固件墙钟）与 `init`（本程序入口→首帧，实测 0.116s）。

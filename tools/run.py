@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """开一个带窗口的 QEMU，用真实键鼠玩我们自己的画面。
 
-    python3 tools/run.py                 # 显存面板（默认）
+    python3 tools/run.py                 # 交互式显存面板 fb-panel（默认，开着不动也在跑）
+    python3 tools/run.py --program fb-probe   # 一次性探针（跑完断言就退出，画面停住）
     python3 tools/run.py --program ps2-probe
     python3 tools/run.py --kernel-rebuild    # 内核/ABI 变了才需要
 
@@ -64,8 +65,9 @@ def build_bundle(program):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--program", default="fb-probe",
-                        help="ones 的 program 名（默认 fb-probe，即显存面板）")
+    parser.add_argument("--program", default="fb-panel",
+                        help="ones 的 program 名（默认 fb-panel：一直运行、10Hz 重画；"
+                             "fb-probe 是一次性探针）")
     parser.add_argument("--kernel-rebuild", action="store_true")
     parser.add_argument("--no-build", action="store_true", help="复用上次的 bundle")
     parser.add_argument("--display", default="gtk", help="QEMU display backend（默认 gtk）")

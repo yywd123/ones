@@ -38,7 +38,7 @@ def from_ttf(path, size, baseline):
 
 
 def from_bdf(path):
-    """只取 BBX 8x16 的那份；其它尺寸直接报错，不静默缩放。"""
+    """只接受 8 宽的字库；高度不足 16 的（例如 gohufont-14b 是 8x14）底部补空行。"""
     encoding = None
     bitmap = []
     glyphs = {}
@@ -59,8 +59,9 @@ def from_bdf(path):
     out = []
     for code in range(FIRST, LAST + 1):
         rows = glyphs.get(code, [])
-        if len(rows) != HEIGHT:
-            raise SystemExit(f"BDF 里 U+{code:04X} 不是 {HEIGHT} 行")
+        if len(rows) > HEIGHT:
+            raise SystemExit(f"BDF 里 U+{code:04X} 有 {len(rows)} 行，超过 {HEIGHT}")
+        rows = rows + ["00"] * (HEIGHT - len(rows))
         packed = []
         for row in rows:
             value = int(row, 16)
@@ -112,7 +113,8 @@ def main():
 
     if args.bdf:
         glyphs = from_bdf(args.bdf)
-        provenance = f"来源: {args.bdf.name}（BDF，许可证跟随字库本身）"
+        provenance = (f"来源: {args.bdf.name}（BDF，许可证跟随字库本身）。"
+                      "字库高度不足 16 时在底部补空行，宏仍为 8x16。")
         title = "8x16 点阵（BDF 导入）"
     else:
         if not args.ttf.exists():

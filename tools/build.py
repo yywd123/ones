@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe", "fb-probe"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--expect-no-mouse", action="store_true",
                         help="fb-probe 红证人：不注入鼠标时必须一次都不画")
@@ -120,6 +120,20 @@ def main():
         child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
+    elif args.program == "fb-panel":
+        # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
+        # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。
+        sources[2] = ROOT / "tests/fb_panel/src/main.c"
+        sources += [ROOT / "drivers/ps2/src/ps2_capability.c",
+            ROOT / "drivers/ps2/src/controller.c",
+            ROOT / "drivers/ps2/src/decode.c",
+            ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/pointer.c"]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        # 点阵表是生成物（tools/gen_font.py 写到 fb_probe/src），不属于 ABI，
+        # 也不在运行时/驱动树里：显式作为私有头声明，别放宽 include 审计。
+        flags += ["-I" + str(ROOT / "tests/fb_probe/src")]
+        declared_private = [ROOT / "tests/fb_probe/src/font8x16.h"]
     elif args.program == "fb-probe":
         # 没有 guest 驱动子进程：PCI 事实、grant、显存绘制与指针中断都在 root 里。
         sources[2] = ROOT / "tests/fb_probe/src/main.c"
