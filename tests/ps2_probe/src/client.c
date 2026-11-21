@@ -95,10 +95,12 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t unused)
             saw_press = 1;
             continue;
         }
-        if (!saw_press) {
-            status = 44;
-            goto finish;
-        }
+        /*
+         * 注入可以在控制器初始化中途开始，那一对按键可能只剩 release 被送来。
+         * 单独一条 release 不构成"顺序错了"的证据，忽略它等下一对完整的。
+         */
+        if (!saw_press)
+            continue;
         saw_release = 1;
     }
 finish:

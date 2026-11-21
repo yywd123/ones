@@ -3,6 +3,7 @@
 #include <zero/experimental/clock.h>
 #include <zero/experimental/device.h>
 #include <zero/experimental/execution.h>
+#include <zero/experimental/resource_grant.h>
 
 #include "controller.h"
 #include "ps2_capability.h"
@@ -37,14 +38,21 @@ static int take_queued_byte(const ones_ps2_io_ops_t *io, uint8_t *out)
     return io->read(ONES_PS2_DATA_PORT, out, io->context) == 0 ? 1 : -1;
 }
 
-static int ack(uint64_t handle,
-        const zero_experimental_device_irq_delivery_t *delivery, uint32_t flags)
+static int ack(uint64_t handle, uint64_t sequence, uint32_t flags)
 {
     return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ACK, handle,
-        delivery->delivery_identity.low, delivery->delivery_identity.high,
-        flags, 0, 0) == 0 ? 0 : -1;
+        sequence, 0, flags, 0, 0) == 0 ? 0 : -1;
 }
 
+/*
+ * 退出码（root 原样上报，所以 evidence 里能直接读到）：
+ *   40  boot 结构不符            41 排空失败           42 时钟失败
+ *   43  ARM 失败                 60 一次投递都没有      61 WAIT 报错
+ *   62/72..75  投递记录形状不符   63 端口读写失败        64 连续空投递超限
+ *   65  有投递但没配出 press+release                    66..68 ACK 失败
+ *   70  单次投递字节超限          76 投递到了但记录读不出（Kernel 侧边界）
+ *   77  读记录 -EAGAIN 且此刻确实没有投递               100+ init 失败
+ */
 uint64_t ones_ps2_driver_run(const ones_ps2_driver_boot_t *boot,
         const ones_ps2_driver_client_t *client)
 {
@@ -90,10 +98,10 @@ uint64_t ones_ps2_driver_run(const ones_ps2_driver_boot_t *boot,
     for (;;) {
         if (client->stop && client->stop(client->context))
             return 0;
-        zero_experimental_device_irq_wait_request_t request;
+        zero_experimental_resource_grant_irq_wait_request_t request;
         __builtin_memset(&request, 0, sizeof(request));
         request.size = sizeof(request);
-        request.epoch = ZERO_EXPERIMENTAL_DEVICE_ABI_EPOCH;
+        request.epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH;
         request.deadline_ns = deadline;
         long waited = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
             boot->irq_handle, (uint64_t)&request, 0, 0, 0, 0);
@@ -103,18 +111,34 @@ uint64_t ones_ps2_driver_run(const ones_ps2_driver_boot_t *boot,
             return 61;
         saw_delivery = 1;
 
-        zero_experimental_device_irq_delivery_t delivery;
+        zero_experimental_resource_grant_irq_delivery_t delivery;
         __builtin_memset(&delivery, 0, sizeof(delivery));
-        long bytes = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_DELIVERY_READ,
+        /* grant 侧 DELIVERY_READ 成功时返回 0（不是字节数），记录形状按字段核。 */
+        long read = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_DELIVERY_READ,
             boot->irq_handle, (uint64_t)&delivery, sizeof(delivery), 0, 0, 0);
-        if (bytes != (long)sizeof(delivery)
-                || delivery.header.type
-                    != ZERO_EXPERIMENTAL_DEVICE_RECORD_IRQ_DELIVERY
-                || delivery.header.size != sizeof(delivery)
-                || delivery.delivery_sequence == 0
-                || delivery.delivery_identity.high
-                    != delivery.delivery_sequence)
-            return 62;
+        if (read != 0) {
+            /*
+             * 这里的 -EAGAIN 只表示"这次投递的序号已经被用过了"：grant 的 ACK 把
+             * sequence 归零却没有推进 last_read，于是同一 grant 的第二次投递序号
+             * 又是 1，DELIVERY_READ 永远读不到它（Kernel 侧边界，见报告）。
+             * 用非阻塞 WAIT 复核，把"有投递但记录读不出"（76）与"没有投递"（77）
+             * 分成两个退出码，而不是混成一个失败。
+             */
+            zero_experimental_resource_grant_irq_wait_request_t probe = {
+                .size = sizeof(probe),
+                .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
+                .flags = ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_WAIT_NONBLOCK,
+            };
+            long again = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
+                boot->irq_handle, (uint64_t)&probe, 0, 0, 0, 0);
+            if (again == 0) return 76;
+            if (again == -SYSCALL_EAGAIN) return 77;
+            return again < 0 ? 0x200 + (uint64_t)(-again) : 78;
+        }
+        if (delivery.size != sizeof(delivery)) return 72;
+        if (delivery.epoch != ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH) return 73;
+        if (delivery.flags != 0) return 74;
+        if (delivery.sequence == 0) return 75;
 
         /*
          * 一次投递读干缓冲。edge IRQ 下只读一个字节会让队列常非空、IRQ 线
@@ -138,17 +162,17 @@ uint64_t ones_ps2_driver_run(const ones_ps2_driver_boot_t *boot,
             /* 有投递无字节：锁存的旧边沿。ACK+REARM 后继续等，次数有界。 */
             if (++spurious > ONES_PS2_MAX_SPURIOUS)
                 return 64;
-            if (ack(boot->irq_handle, &delivery,
+            if (ack(boot->irq_handle, delivery.sequence,
                     ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM) != 0)
                 return 66;
             continue;
         }
         if (client->stop && client->stop(client->context)) {
             /* 收尾：ACK 的 flags 不能为 0（Kernel 拒绝）。 */
-            return ack(boot->irq_handle, &delivery,
+            return ack(boot->irq_handle, delivery.sequence,
                 ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_KEEP_MASKED) == 0 ? 0 : 68;
         }
-        if (ack(boot->irq_handle, &delivery,
+        if (ack(boot->irq_handle, delivery.sequence,
                 ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM) != 0)
             return 67;
     }
