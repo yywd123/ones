@@ -72,6 +72,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
 #ifdef ONES_PEER_DEATH
         endpoint_create.rights |= ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_INSPECT;
         endpoint_create.lifetime_owner_process = process;
+#elif defined(ONES_WAITER_PROBE)
+        /* 只读观察登记需要 INSPECT 权；lifetime owner 是另一件事（要 BIND_LIFETIME）。 */
+        endpoint_create.rights |= ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_INSPECT;
 #endif
         long request_endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE, (uint64_t)&endpoint_create, 0, 0, 0);
         long reply_endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE, (uint64_t)&endpoint_create, 0, 0, 0);
@@ -140,6 +143,26 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             .size = sizeof(send), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
             .transaction_tag = UINT64_C(0x4f4e4553495043), .opcode = trial ? 7 : 0,
         };
+#ifdef ONES_WAITER_PROBE
+        /* 先观察登记再唤醒：区分"真的阻塞后被唤醒"与"发送与接收恰好撞上"。
+         * SMP1 下必须主动让出 CPU，子进程才可能先跑到 RECEIVE 阻塞。 */
+        zero_experimental_endpoint_inspect_descriptor_t waiter = {0};
+        int registered = 0;
+        for (int spin = 0; spin < 20000 && !registered; ++spin) {
+            waiter = (zero_experimental_endpoint_inspect_descriptor_t) {
+                .size = sizeof(waiter), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
+            };
+            if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_INSPECT, request_endpoint,
+                    (uint64_t)&waiter, 0, 0)) fail(120, process);
+            if (waiter.receive_waiter_count == 1) registered = 1;
+            else invoke(SYSCALL_THREAD_YIELD, 0, 0, 0, 0);
+        }
+        if (!registered) fail(120, process);
+#ifdef ONES_BAD_REGISTRATION_PROBE
+        /* 红证人：刚观察到登记，却要求它是 0——用来证明上面那次观察真的读到了 1。 */
+        if (waiter.receive_waiter_count != 0) fail(122, process);
+#endif
+#endif
         if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SEND, request_endpoint, (uint64_t)&send, 0, 0)) fail(113, process);
 
 #ifndef ONES_PEER_DEATH
@@ -166,6 +189,20 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         ++expected_reply;
 #endif
         if (receive.opcode != expected_reply) fail(115, process);
+#ifdef ONES_WAITER_PROBE
+        waiter = (zero_experimental_endpoint_inspect_descriptor_t) {
+            .size = sizeof(waiter), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
+        };
+        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_INSPECT, request_endpoint,
+                (uint64_t)&waiter, 0, 0)) fail(121, process);
+        if (waiter.receive_waiter_count !=
+#ifdef ONES_BAD_WAITER_PROBE
+                1
+#else
+                0
+#endif
+                ) fail(121, process);
+#endif
 #endif
 #endif
 #endif

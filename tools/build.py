@@ -32,6 +32,10 @@ def main():
     parser.add_argument("--peer-death", action="store_true")
     parser.add_argument("--bad-peer-death", action="store_true")
     parser.add_argument("--peer-waiter", action="store_true")
+    parser.add_argument("--waiter-probe", action="store_true",
+                        help="ipc-probe：先观察到 receive_waiter_count==1 再唤醒")
+    parser.add_argument("--bad-waiter-probe", action="store_true")
+    parser.add_argument("--bad-registration-probe", action="store_true")
     parser.add_argument("--bad-peer-waiter", action="store_true")
 
     args = parser.parse_args()
@@ -43,6 +47,12 @@ def main():
         parser.error("--peer-death requires ipc-probe")
     if args.bad_peer_death and not args.peer_death:
         parser.error("--bad-peer-death requires --peer-death")
+    if args.waiter_probe and args.program != "ipc-probe":
+        parser.error("--waiter-probe requires ipc-probe")
+    if args.bad_waiter_probe and not args.waiter_probe:
+        parser.error("--bad-waiter-probe requires --waiter-probe")
+    if args.bad_registration_probe and not args.waiter_probe:
+        parser.error("--bad-registration-probe requires --waiter-probe")
     if args.peer_waiter and args.program != "ipc-probe":
         parser.error("--peer-waiter requires ipc-probe")
     if args.bad_peer_waiter and not args.peer_waiter:
@@ -156,6 +166,12 @@ def main():
             flags += ["-DONES_IPC_PROBE=1"]
             if args.peer_waiter:
                 flags += ["-DONES_PEER_DEATH_WAITER=1"]
+            if args.waiter_probe:
+                flags += ["-DONES_WAITER_PROBE=1"]
+                if args.bad_waiter_probe:
+                    flags += ["-DONES_BAD_WAITER_PROBE=1"]
+                if args.bad_registration_probe:
+                    flags += ["-DONES_BAD_REGISTRATION_PROBE=1"]
 
     children = []
     if child_sources:
