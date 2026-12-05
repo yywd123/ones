@@ -5,9 +5,11 @@
     python3 tools/run.py --program fb-probe   # 一次性探针（跑完断言就退出，画面停住）
     python3 tools/run.py --program ps2-probe
     python3 tools/run.py --kernel-rebuild    # 内核/ABI 变了才需要
+    python3 tools/run.py --accel tcg         # 想看得更"真"或用 kvm 时手动指定
 
 它做的事只有四步：内核 build-inputs → ones ABI → bundle → 组装 ESP 并起 QEMU。
 不做判定：这是交互模式，看到什么就是什么（headless 验收仍走 tools/smoke.py）。
+加速默认 auto：有 /dev/kvm 就用 kvm + `-cpu host`，否则回退 tcg + `-cpu max`。
 """
 import argparse
 import os
@@ -47,6 +49,20 @@ def kernel_inputs(rebuild):
     return found
 
 
+def choose_accel(request):
+    """返回 (accel, cpu)。auto 只在 /dev/kvm 真的可读写时才选 kvm。
+
+    kvm 下必须用 `-cpu host`（`-cpu max` 是 TCG 的模型）；tcg 下反过来不能用 host。
+    两者不能靠 `accel=kvm:tcg` 串起来 —— 回退到 tcg 时 cpu 型号会一起错。
+    """
+    kvm_usable = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
+    if request == "kvm" and not kvm_usable:
+        sys.exit("/dev/kvm 不可读写：用 --accel tcg，或先把用户加进 kvm 组")
+    if request == "kvm" or (request == "auto" and kvm_usable):
+        return "kvm", "host"
+    return "tcg", "max"
+
+
 def build_bundle(program):
     abi = OUT / "abi"
     if abi.exists():
@@ -70,11 +86,14 @@ def main():
                              "fb-probe 是一次性探针）")
     parser.add_argument("--kernel-rebuild", action="store_true")
     parser.add_argument("--no-build", action="store_true", help="复用上次的 bundle")
+    parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
+                        help="auto=有 /dev/kvm 就用 kvm（快），否则 tcg")
     parser.add_argument("--display", default="gtk,grab-on-hover=on",
                         help="QEMU display backend（默认 gtk 且悬停即抓指针；"
                              "PS/2 是相对坐标，不抓指针一碰窗口边缘就不动了）")
     args = parser.parse_args()
 
+    accel, cpu = choose_accel(args.accel)
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = kernel_inputs(args.kernel_rebuild)
     build = OUT / f"build-{args.program}"
@@ -99,7 +118,7 @@ def main():
         "qemu-system-x86_64",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={FIRMWARE}",
         "-drive", f"file=fat:rw:{esp},format=raw",
-        "-machine", "q35,accel=tcg", "-cpu", "max", "-smp", "1",
+        "-machine", f"q35,accel={accel}", "-cpu", cpu, "-smp", "1",
         "-vga", "std", "-net", "none", "-m", "512",
         "-device", "intel-iommu,aw-bits=39,intremap=off,caching-mode=off,device-iotlb=off",
         "-display", args.display,
@@ -110,12 +129,13 @@ def main():
         "-no-reboot",
     ]
     print("""
+加速：%s（-cpu %s）
 起 QEMU：鼠标悬停在窗口上就会 grab（PS/2 是相对坐标，不 grab 时指针到窗口边缘
 就收不到位移）；Ctrl+Alt+G 可手动切换 grab。
   Ctrl+C 结束。
   串口日志: %s
   COM2 日志: %s
-""" % (serial, com2))
+""" % (accel, cpu, serial, com2))
     print("+", " ".join(qemu))
     try:
         subprocess.run(qemu)
