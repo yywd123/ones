@@ -48,7 +48,28 @@
 
 复跑：先用新目录导出`--consumer ipc`快照；build指定`--program ipc-probe`，可加`--cc clang`或`--bad-expectation`；smoke使用相同显式Kernel输入与新的证据目录。
 
-仍是部分完成：root dump只用于诊断，不是public ABI semantic oracle；IPC、无权请求、peer death及带WAIT的receive关闭返回已有窄证人，但尚未证明waiter登记后唤醒，也无正式runtime封装。失败清理仍只尝试直接child，未承诺资源预算恢复，不声称完整ONS-002-C PASS。
+仍是部分完成：root dump只用于诊断，不是public ABI semantic oracle；IPC、无权请求、peer death及带WAIT的receive关闭返回已有窄证人，waiter登记后唤醒已另行补上（见下节），仍无正式runtime封装。失败清理仍只尝试直接child，未承诺资源预算恢复，不声称完整ONS-002-C PASS。
+
+### ONS-002-C：waiter 登记 → 唤醒的分离证人
+
+原缺口是"没有先观察到登记就断言被唤醒"，那无法区分"真的睡过"与"发送和接收恰好撞上"。
+`endpoint_inspect` 公开描述符里已有 `receive_waiter_count`，不需要新机制：
+
+- 父进程启动 child 后**先轮询 inspect 直到 `receive_waiter_count == 1`**（每次让出 CPU，
+  SMP1 下 child 才可能先跑到 RECEIVE），此时才 SEND；收到回复后再要求该计数回到 0。
+- 构建开关：`--waiter-probe`（正例）、`--bad-waiter-probe`（唤醒后仍要求 1）、
+  `--bad-registration-probe`（刚观察到 1 却要求 0）。
+
+实际证据（Kernel 输入 = Zero `20261205T150305.270200Z-debug-1923677` 的 `build-inputs`）：
+
+- `out/ipc-waiter-smoke/`：runner exit 0，`main_source=thread-exit`——登记被观察到、
+  回复正确、计数已摘除。
+- `out/ipc-waiter-bad-smoke/`：runner exit 1，`process-exit status 0x79`（断言 121）。
+- `out/ipc-waiter-badreg-smoke/`：runner exit 1，`process-exit status 0x7a`（断言 122），
+  证明登记那次观察确实读到了 1，而不是跳过了检查。
+
+三个断言各自红过一次，才可以说"阻塞后唤醒"成立；它仍不等于 join、最终回收或 public completion。
+
 
 - bootstrap类型：Zero `include/zero/experimental/construction.h:185`；root domain及bundle范围显式交付，不猜slot编号。Kernel producer在`src/kernel/production_init.c:136`；入口参数由thread bootstrap交付。
 - process/thread/map接口：`construction.h`的descriptor与syscall区域；已有真实public消费者`user/integration/root_bundle/tail_launch.c:91-198`证明可追踪的调用形状。ones独立编写窄证人，没有迁移其supervisor策略。
@@ -867,8 +888,9 @@ fb-probe 是**一次性探针**：断言跑到 `THREAD_EXIT` 就结束，窗口�
    fb-probe 不同（`test_fb_panel` 钉住这两点，漏掉 build.py 分支时会链接 init main 而构建仍绿）。
 2. **键鼠同主**：PIO `0x60`/`0x64` + IRQ 1(键盘) + IRQ 12(指针) 两条 leaf，
    `ones_ps2_controller_init(..., KEYBOARD|POINTER)`；一次投递读干共用缓冲，按 AUX 位路由。
-   键盘解析复用生产 `keyboard.c`/`decode.c`，所以事件只覆盖第一消费者的键集
-   （a/s/d/w/空格/Enter/Esc/方向键）；面板把没产出事件的字节计为 `noev`，不假装支持全键盘。
+   键盘解析复用生产 `keyboard.c`/`decode.c`；解码器只分帧、不按白名单过滤（白名单在
+   2026-11-2x 已删），所以任意 Set 2 码都会变成事件。键义由消费者决定：面板用
+   `drivers/ps2/src/keymap.c` 把码映射成字符（见 ONS-004-B3）。
 3. **10Hz 时间轴**：`CLOCK_MONOTONIC` 的绝对 deadline 做 tick，显示 `boot/init/up`、
    `frames/fps/miss`、`kbd scan/dn/up/raw`、`mse x/y/b/be/mv`、`irq kbd/mse/ack`、`trail/noev/busy`。
    绘制只碰脏区：擦上一帧的拖尾点与光标 17x17，清文字面板（352x160），再画 8 行字、
@@ -915,3 +937,40 @@ fb-probe 未改：同一 ABI 快照重建的 `root.bnd` 与绿证据 `40c3d99d�
 - **`CLOCK_MONOTONIC` 的 0 点不是机器复位**：QEMU 的 HPET 主计数器在启用前不计数，
   所以 `ones_init` 入口读到的只有 ~0.21s，而 qemu 起到画面约 4.5s。"启动耗时"因此拆成
   `boot`（内核时钟源起点→入口，不等于固件墙钟）与 `init`（本程序入口→首帧，实测 0.116s）。
+
+## ONS-004-B3 打字回显：Set 2 键义在消费者侧
+
+面板原来只数键盘字节，`key_events` 涨了也看不出"按了什么"。现在最后一行是
+`type ` + 最近键入的字符：退格删一个、Enter/Tab 落成空格、超过 42 列丢最旧的。
+
+分层（这条边界比功能重要）：
+
+| 层 | 位置 | 职责 |
+|---|---|---|
+| 控制器 | `controller.c` | i8042 字节、AUX 位路由 |
+| 分帧 | `decode.c` | Set 2 make/release，输出**码**，不做键义 |
+| 键义 | `drivers/ps2/src/keymap.c` | 码 + shift → ASCII；未声明码返回 0，不是错误 |
+| 编辑 | `tests/fb_panel/src/main.c` | 文本缓冲与回显 |
+
+键义不进驱动进程：换布局、换 HID usage、做多语言都在消费者侧换，不影响事件流。
+
+`keymap.c` 的坑：Set 2 的字母/数字区**不是**连续码（1..6 是 0x16/0x1e/0x26/0x25/0x2e/0x36，
+a..z 也散开），只能是显式表。第一版按"连续区间"写，host 表驱动一跑就全红。
+
+验收：
+
+- `tests/test_ps2_keymap.py`：host 编译 `keymap.c`，逐条断言 26 字母（大小写）、10 数字与
+  上档符号、控制键、标点，以及修饰键/未声明码必须不产出。
+  红证人：把 `{0x1c,'a','A'}` 改成 `'b'` → `FAIL code=0x1c ... got=98 wanted=97`，还原即绿。
+- 真机：headless QEMU + QMP 注入 `o,n,e,s,space,1,a,bksp,shift+1`，
+  screendump 读到 `type ones 1!` —— 退格与 shift 都真的走了同一条链路。
+
+### 顺带查出：framebuffer MMIO grant 从 2026-11-28 起是坏的
+
+跑面板时 `create_grant(MMIO, BAR0)` 直接 `-EPERM`，面板退出码 `0x79`。根因不在面板：
+`resource_grant_create()` 的 protected 检查（zero `10be1bd`）把
+`DIRECT_MAP_ALIAS` 也算进 mask，而那条区间是 `[0, direct_map_phys_limit)` 的整段别名窗口
+（本次 64GB），连 PCI MMIO hole 一起盖住 —— 所有设备 BAR 都在里面，于是**任何** MMIO
+grant 都被拒。修法：mask 只留 RAM/BUDDY/KERNEL/FIRMWARE（逐条登记已覆盖"同一段内存不得
+有两个可写持有者"），红证人 `mmio_direct_map_alias_test`。没有 gate 跑面板，所以它绿了
+一整周没人发现。

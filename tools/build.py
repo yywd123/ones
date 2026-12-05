@@ -138,6 +138,7 @@ def main():
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/decode.c",
             ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/keymap.c",
             ROOT / "drivers/ps2/src/pointer.c"]
         flags += ["-I" + str(ROOT / "drivers/ps2/src")]
         # 点阵表是生成物（tools/gen_font.py 写到 fb_probe/src），不属于 ABI，

@@ -26,6 +26,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <zero/experimental/capability.h>
 #include <zero/experimental/clock.h>
@@ -41,6 +42,7 @@
 #include "controller.h"
 #include "font8x16.h"
 #include "keyboard.h"
+#include "keymap.h"
 #include "pointer.h"
 #include "ps2_capability.h"
 
@@ -162,6 +164,11 @@ typedef struct fb_panel {
     /* 最近按下的 4 个键码（Set 2），让"输入到底有没有到"一眼可见。 */
     uint8_t hist[4];
     uint32_t hist_count;
+
+    /* 键义 → 文本：解码器只给 Set 2 码，字符映射与编辑语义在这一层。 */
+    char typed[64];
+    uint32_t typed_len;
+    int shift;
 
     /* 不在中断路径上读到的字节数：用来观察"缓冲里攒着没人取"的情况。 */
     uint64_t polled_bytes;
@@ -411,7 +418,7 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
     line_text(&lines[3], "  up=");
     line_dec(&lines[3], panel->key_up);
 
-    line_reset(&lines[4]);
+line_reset(&lines[4]);
     line_text(&lines[4], "mse x=");
     line_dec_width(&lines[4], (uint64_t)panel->cursor_x, 4);
     line_text(&lines[4], " y=");
@@ -439,8 +446,15 @@ static void build_lines(const fb_panel_t *panel, uint64_t now,
     line_text(&lines[6], "  busy ");
     line_dec(&lines[6], panel->slot_busy);
 
+    /* 提示行兼作打字回显：只留最右 room 个字符，尾部可见。 */
     line_reset(&lines[7]);
-    line_text(&lines[7], "click window; esc=center; any key shown");
+    line_text(&lines[7], "type ");
+    {
+        uint32_t room = TEXT_COLUMNS - 6;
+        uint32_t start = panel->typed_len > room ? panel->typed_len - room : 0;
+        for (uint32_t i = start; i < panel->typed_len; i++)
+            line_char(&lines[7], panel->typed[i]);
+    }
 }
 
 /* ---------------- 一帧 ---------------- */
@@ -607,6 +621,26 @@ static int pointer_sink(void *context, const ones_ps2_event_t *event)
     return 0;
 }
 
+/*
+ * 面板没有多行编辑：回车与 Tab 都落成可见间隔，退格删一个字符，超出宽度丢最旧的。
+ * 这样"按键真的变成了文本"可以直接从画面上读，而不是靠计数推断。
+ */
+static void panel_typed_push(fb_panel_t *panel, char typed)
+{
+    if (typed == '\b') {
+        if (panel->typed_len)
+            panel->typed_len--;
+        return;
+    }
+    if (typed == '\n' || typed == '\t')
+        typed = ' ';
+    if (panel->typed_len == sizeof(panel->typed)) {
+        memmove(panel->typed, panel->typed + 1, sizeof(panel->typed) - 1);
+        panel->typed_len--;
+    }
+    panel->typed[panel->typed_len++] = typed;
+}
+
 static int keyboard_sink(void *context, const ones_ps2_event_t *event)
 {
     fb_panel_t *panel = context;
@@ -615,6 +649,14 @@ static int keyboard_sink(void *context, const ones_ps2_event_t *event)
     panel->key_events++;
     if (event->flags & ONES_PS2_EVENT_PRESSED) {
         panel->key_down++;
+        if (ones_ps2_keymap_is_shift((uint16_t)event->code)) {
+            panel->shift = 1;
+        } else {
+            char typed = 0;
+            if (ones_ps2_keymap_ascii((uint16_t)event->code, panel->shift != 0,
+                                      &typed))
+                panel_typed_push(panel, typed);
+        }
         /* Esc：把指针送回中间（解码器只认 WASD/空格/Enter/Esc/方向键）。 */
         panel->hist[panel->hist_count % 4] = (uint8_t)(event->code & 0xFF);
         panel->hist_count++;
@@ -625,6 +667,8 @@ static int keyboard_sink(void *context, const ones_ps2_event_t *event)
         }
     } else {
         panel->key_up++;
+        if (ones_ps2_keymap_is_shift((uint16_t)event->code))
+            panel->shift = 0;
     }
     return 0;
 }
@@ -757,8 +801,7 @@ static unsigned poll_controller(fb_panel_t *panel,
             panel->last_scan = byte;
             panel->have_scan = 1;
             /*
-             * 生产解码器只认第一消费者的键集（a/s/d/w/空格/Enter/Esc/方向键），
-             * 其余字节返回 0 或负值：它们是"没有事件"，不是解析错误。
+             * 解码器只分帧，不按白名单过滤；键义在这一层之上（keymap.c）决定。
              */
             /*
              * 只有"非法帧"才算 noev。返回 0 是 0xF0/0xE0 这类前缀字节，属于正常分帧，
