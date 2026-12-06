@@ -52,6 +52,29 @@
 
 `elf_load()` 失败时按段回滚（关闭已建对象），不留半个镜像。
 
+## 为什么没有"RX 硬性要求"
+
+内核只约束四件事（`zero/src/mm/memory/memory_object.c`）：
+
+- 映射必须带 READ（x86 无法单独禁读）→ 段的形态只能是 R / RX / RW；
+- W 与 X 同时出现 → `-EPERM`（`:449`）；
+- 要 EXEC，该页必须已封 `EXEC_FINAL`（`:454`），而 `EXEC_FINAL` 自动附带
+  `NO_WRITE`（`:1100`）→ 可执行页永远不可写；
+- `map_into_process` 只装映射，不往目标 capability 表里装东西
+  （`zero` 的 `src/kernel/memory/memory_capability.c:73`）→ 模块自己拿不到对象，
+  无法再 seal / protect / unmap。
+
+合起来得到的性质比"RX"更强：**段的形态在 root 映射那一刻就定型，之后模块改不动**。
+所以 RELRO（写 → 封 → 映射）和 M2 的 `R_X86_64_RELATIVE` 都不是政策例外，是同一条顺序；
+JIT（create → 写 → seal `EXEC_FINAL` → map RX）也不是例外——W^X 禁的是"同时"，不是"顺序"。
+
+因此**不新增机制**：不加 `NO_EXEC` 封存、不给模块发 seal 权。前者只是在防"未来某个拿到
+cap 的写法"（今天目标进程根本拿不到 cap），后者会把"形态定型"这条性质换掉。
+
+判据上的依赖：`p_memsz > p_filesz` 的尾部由内核 `commit` 的清零
+（`zero/src/mm/memory/memory_object.c:601`）满足 bss 语义——这不是 loader 做的，
+别把它换成复用页。
+
 ## 尾块格式（producer = `tools/build.py :: bundle_tail`）
 
     bundle = [kernel 索引 + root 段字节][tail][trailer]
