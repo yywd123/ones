@@ -22,9 +22,10 @@ typedef struct {
     unsigned char blue_mask_size, blue_mask_shift;
 } terminal_display_t;
 
+/* 与 host 上验证过的一致：非 embedded-font 变体，字体字节 + 长度显式传入。 */
 void *terminal_new(const terminal_display_t *display, const void *font_buffer,
-                   void *(*allocate)(uint64_t), void (*release)(void *),
-                   float font_size);
+                   uint64_t font_buffer_size, float font_size,
+                   void *(*allocate)(uint64_t), void (*release)(void *));
 void terminal_process(void *terminal, const unsigned char *data, uint64_t length);
 void terminal_flush(void *terminal);
 uint64_t terminal_rows(void *terminal);
@@ -69,7 +70,13 @@ __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long rol
     (void)boot;
     (void)role;
     ones_alloc_set_limit(256u << 20);   /* 先给足，量完再定默认值 */
-    (void)module_font_end;
+    /* 先确认随模块进映像的字体字节确实是对的 */
+    uint64_t font_bytes = (uint64_t)(module_font_end - module_font_start);
+    if (font_bytes != 995152u)
+        process_exit(0x9000u | (font_bytes & 0xfff));
+    if (module_font_start[0] != 'w' || module_font_start[1] != 'O'
+            || module_font_start[2] != 'F' || module_font_start[3] != '2')
+        process_exit(0x9100u);
     const terminal_display_t display = {
         .width = FB_WIDTH,
         .height = FB_HEIGHT,
@@ -79,8 +86,9 @@ __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long rol
         .green_mask_size = 8, .green_mask_shift = 8,
         .blue_mask_size = 8, .blue_mask_shift = 0,
     };
-    void *terminal = terminal_new(&display, module_font_start, library_allocate,
-                                  library_release, 16.0f);
+    void *terminal = terminal_new(&display, module_font_start,
+                                  (uint64_t)(module_font_end - module_font_start),
+                                  16.0f, library_allocate, library_release);
     if (!terminal)
         process_exit(0x5b);
     if (terminal_rows(terminal) != FB_HEIGHT)

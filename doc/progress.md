@@ -1081,3 +1081,27 @@ M1c 的进展现状：模块装载、ring 3 执行、`terminal_new` 的参数顺
 当前卡点：分配器在某个请求上返回 NULL（退出码 0xf73c = 请求量低 12 位 0x73c），
 而 `stats.committed` 的读数看起来不合理。下一步是量清楚分配流量（次数/峰值/请求分布），
 别再靠猜。guest 一轮 ~40 秒且只能看到一个数字，量测量建议挪到 host 上做。
+
+### host 侧对拍：把库和分配器分开量
+
+`tests/module_probe/host/` 下是三份东西：`hostcheck.c`（库 + 系统 malloc）、
+`driver.c`（库 + 我们的分配器）、`shim.c`（用 mmap 模拟 MEMORY_CREATE/MAP/UNMAP）。
+构建：
+
+    cargo build --release --target x86_64-unknown-linux-gnu   # 库的 host 版
+    cc -O1 -g -I. driver.c alloc_host.c shim.c libos_terminal.a -o hostalloc -lm
+
+结果（320x200、FiraCode woff2、字号 16）：
+
+    hostcheck（系统 malloc）: rows=7 allocs=23870 frees=23261 peak=7.5 MB biggest=4,016,760
+    hostalloc（我们的分配器）: rows=7 committed=7.2 MB in_use=5.3 MB peak=6.9 MB chunks=14
+
+两条结论：库本身没问题；我们的分配器在 host 上也对。期间抓到分配器一个真 bug——
+大块的"头"和"尾巴"标记在 ptr-48/ptr-16 上重叠，尾巴盖掉了 `map_len`，free 时减掉一个
+垃圾值把 `committed` 打成天文数字，于是软上限误触发、MALLOC 返回 NULL，库报
+`memory allocation of 2008380 bytes failed`。现在元数据是 ptr-32（句柄/字节数）+ ptr-16
+（magic/map_len），两段不再重叠。
+
+guest 侧还有最后一个坎：`woff2::decode::convert_woff2_to_ttf` 里往 `base+index` 写的时候
+`base` 约等于 0（fault_address=0x50），只在 bare-metal target 的构建上复现，host 不复现。
+下一步要么拿 qemu gdb 停在那条 rip 上看寄存器，要么对比 target JSON 的 codegen 选项。

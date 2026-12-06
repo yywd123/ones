@@ -9,7 +9,7 @@
 #define ALLOC_BIG_BYTES UINT64_C(0x10000)           /* >64 KiB 单独一个对象 */
 #define ALLOC_DEFAULT_LIMIT UINT64_C(0x4000000)     /* 64 MiB 软上限 */
 #define ALLOC_SMALL_HEADER UINT64_C(16)
-#define ALLOC_BIG_HEADER UINT64_C(48)
+#define ALLOC_BIG_HEADROOM UINT64_C(32)   /* 大块 ptr 前的元数据：句柄 + 尾巴 */
 #define ALLOC_MAGIC_SMALL UINT32_C(0x4d534c41)      /* "ALSM" */
 #define ALLOC_MAGIC_BIG UINT32_C(0x42474c41)        /* "ALGB" */
 #define ALLOC_MAGIC_TRAILER UINT32_C(0x54524c41)    /* "ALRT"：大块 ptr 前 16 字节 */
@@ -27,19 +27,18 @@ typedef struct {
     uint64_t bytes;
 } small_header_t;
 
+/* 大块：ptr-32 存对象句柄，ptr-16 是尾巴（magic + 映射长度）。
+ * 注意这两段不能重叠——之前把 40 字节的头放在 ptr-48、尾巴放 ptr-16，
+ * 尾巴正好盖掉头里的 map_len，free 时减掉一个垃圾值把账目打穿。 */
 typedef struct {
-    uint32_t magic;
-    uint32_t reserved;
-    uint64_t bytes;
-    uint64_t memory;
-    uint64_t map_base;
+    uint64_t magic;
     uint64_t map_len;
-} big_header_t;
+} big_trailer_t;
 
 typedef struct {
-    uint32_t magic;
-    uint32_t reserved;
-} trailer_t;
+    uint64_t memory;
+    uint64_t bytes;
+} big_prefix_t;
 
 static uint64_t next_va = ALLOC_VA_BASE;
 static uint64_t chunk_cursor;
@@ -76,21 +75,17 @@ static int reserve(uint64_t bytes, uint64_t va, uint64_t *out_memory)
 static void *allocate_big(uint64_t bytes, uint64_t alignment)
 {
     uint64_t va = align_up(next_va, ZERO_PAGE_SIZE);
-    uint64_t payload = align_up(va + ALLOC_BIG_HEADER, alignment);
+    uint64_t payload = align_up(va + ALLOC_BIG_HEADROOM, alignment);
     uint64_t map_len = align_up(payload + bytes - va, ZERO_PAGE_SIZE);
     uint64_t memory = 0;
     if (reserve(map_len, va, &memory))
         return NULL;
-    big_header_t *header = (big_header_t *)(payload - ALLOC_BIG_HEADER);
-    header->magic = ALLOC_MAGIC_BIG;
-    header->reserved = 0;
-    header->bytes = bytes;
-    header->memory = memory;
-    header->map_base = va;
-    header->map_len = map_len;
-    trailer_t *trailer = (trailer_t *)(payload - ALLOC_SMALL_HEADER);
-    trailer->magic = ALLOC_MAGIC_TRAILER;
-    trailer->reserved = 0;
+    big_prefix_t *prefix = (big_prefix_t *)(payload - ALLOC_BIG_HEADROOM);
+    prefix->memory = memory;
+    prefix->bytes = bytes;
+    big_trailer_t *trailer = (big_trailer_t *)(payload - ALLOC_SMALL_HEADER);
+    trailer->magic = ALLOC_MAGIC_BIG;
+    trailer->map_len = map_len;
     next_va = va + map_len;
     stats.in_use += bytes;
     if (stats.in_use > stats.peak_in_use)
@@ -169,19 +164,16 @@ void ones_release(void *pointer)
         free_lists[class_index] = pointer;
         return;
     }
-    trailer_t *trailer = (trailer_t *)small;
-    if (trailer->magic != ALLOC_MAGIC_TRAILER) {
+    big_trailer_t *trailer = (big_trailer_t *)small;
+    if (trailer->magic != ALLOC_MAGIC_BIG) {
         ignored_frees++;
         return;   /* 不是我们发出去的指针：不动它，也不崩 */
     }
-    big_header_t *header = (big_header_t *)((uint64_t)pointer - ALLOC_BIG_HEADER);
-    if (header->magic != ALLOC_MAGIC_BIG)
-        return;
-    stats.in_use -= header->bytes;
+    big_prefix_t *prefix = (big_prefix_t *)((uint64_t)pointer - ALLOC_BIG_HEADROOM);
+    uint64_t memory = prefix->memory;
+    uint64_t map_len = trailer->map_len;
+    stats.in_use -= prefix->bytes;
     /* 先抹掉标记再解映射：反过来的话下一次 free 会读到一个已经不在的页。 */
-    uint64_t memory = header->memory;
-    uint64_t map_len = header->map_len;
-    header->magic = 0;
     trailer->magic = 0;
     (void)zero_syscall6(SYSCALL_MEMORY_UNMAP, memory, 0, 0, 0, 0, 0);
     (void)zero_syscall6(SYSCALL_CAP_CLOSE, memory, 0, 0, 0, 0, 0);
