@@ -9,8 +9,7 @@
 
 #include "alloc.h"
 
-#define FB_WIDTH 320u
-#define FB_HEIGHT 200u
+/* 画布由 root 给：rdi = 画布虚拟地址，rsi = (宽 << 32) | 高。 */
 
 typedef struct {
     uint64_t width;
@@ -35,8 +34,6 @@ uint64_t terminal_rows(void *terminal);
 
 extern const unsigned char module_font_start[];
 extern const unsigned char module_font_end[];
-
-static unsigned framebuffer[FB_WIDTH * FB_HEIGHT];
 
 static void *library_allocate(uint64_t bytes)
 {
@@ -68,20 +65,23 @@ __attribute__((noreturn)) void ones_panic_sink(const unsigned char *bytes,
     process_exit((length << 48) | code);
 }
 
-__attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long role)
+__attribute__((noreturn)) void child_entry(unsigned long canvas, unsigned long geometry)
 {
-    (void)boot;
-    (void)role;
+    uint32_t width = (uint32_t)(geometry >> 32);
+    uint32_t height = (uint32_t)(geometry & 0xffffffffu);
+    unsigned *framebuffer = (unsigned *)(uintptr_t)canvas;
+    if (!framebuffer || !width || !height)
+        process_exit(0x5e);
     ones_alloc_set_limit(256u << 20);   /* 先给足，量完再定默认值 */
     /* 先确认随模块进映像的字体字节确实是对的 */
     uint64_t font_bytes = (uint64_t)(module_font_end - module_font_start);
     if (font_bytes < 1024)
         process_exit(0x9000u | (font_bytes & 0xfff));
     const terminal_display_t display = {
-        .width = FB_WIDTH,
-        .height = FB_HEIGHT,
+        .width = width,
+        .height = height,
         .buffer = framebuffer,
-        .pitch = FB_WIDTH * 4u,
+        .pitch = (uint64_t)width * 4u,
         .red_mask_size = 8, .red_mask_shift = 16,
         .green_mask_size = 8, .green_mask_shift = 8,
         .blue_mask_size = 8, .blue_mask_shift = 0,
@@ -98,7 +98,7 @@ __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long rol
     terminal_process(terminal, text, sizeof(text) - 1);
     terminal_flush(terminal);
     uint64_t ink = 0;
-    for (uint64_t i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
-        ink += framebuffer[i] != 0;
+    for (uint64_t i = 0; i < (uint64_t)width * height; i++)
+        ink += framebuffer[i] != framebuffer[0];
     process_exit(ink ? 0x5a : 0x5c);
 }
