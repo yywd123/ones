@@ -47,10 +47,28 @@ static void library_release(void *pointer)
     ones_release(pointer);
 }
 
+/* 库的 panic 钩子（我们自己打补丁加进库里的）：把消息前 6 个字符 + 长度
+ * 编进退出码，guest 里没有 printf，这是最便宜的一手。 */
+#ifndef PANIC_OFFSET
+#define PANIC_OFFSET 0
+#endif
+
+__attribute__((noreturn)) void ones_panic_sink(const unsigned char *bytes,
+                                                uint64_t length)
+{
+    uint64_t code = 0;
+    for (uint64_t index = 0; index < 6; index++) {
+        uint64_t at = PANIC_OFFSET + index;
+        code = (code << 8) | (at < length ? bytes[at] : 0u);
+    }
+    process_exit((length << 48) | code);
+}
+
 __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long role)
 {
     (void)boot;
     (void)role;
+    ones_alloc_set_limit(256u << 20);   /* 先给足，量完再定默认值 */
     (void)module_font_end;
     const terminal_display_t display = {
         .width = FB_WIDTH,

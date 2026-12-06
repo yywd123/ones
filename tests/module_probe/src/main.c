@@ -119,7 +119,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (wait.exit_record.reason == ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_USER_FAULT)
         /* 借状态字把现场带出来：高 8 位是向量，低 32 位是 rip。 */
         fail(((uint64_t)wait.exit_record.fault_vector << 56)
-            | (wait.exit_record.fault_instruction_pointer & 0xfffffffu), process);
+            | (wait.exit_record.fault_address & 0xffffffffu), process);
     if (wait.exit_record.reason != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL)
         fail(0x180u + wait.exit_record.reason, process);
     if (wait.exit_record.status != MODULE_EXPECTED_STATUS)

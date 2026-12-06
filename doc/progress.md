@@ -1058,3 +1058,26 @@ M1c 的进展现状：模块装载、ring 3 执行、`terminal_new` 的参数顺
 `-Cpanic=immediate-abort` 让 panic 不带任何消息；我们自己的分配器在两个测试里都
 没有返回过 NULL（诊断出口一次都没亮），所以不能断定是分配失败——更可能是库内部的
 容量/断言 panic。下一步把它放到 host 上跑（有 panic 消息和 gdb），别在 guest 里猜。
+
+### M1c 调试记录：panic 消息通道与两个真 bug
+
+库的源码里有两条关键事实：`#[global_allocator]` 把**所有** Rust 分配（Box/Vec）都接到
+`MALLOC` 上，而且 `alloc()` 只传 size、丢掉 `Layout.align`；`#[panic_handler]` 是 `loop {}`，
+但这个构建用 `-Cpanic=immediate-abort`，panic 直接变 `ud2`，**一条消息都不留**。
+
+为了不当瞎子，给库打了个调试补丁：panic handler 把 `info.message()` 格式化进静态缓冲，
+再调 `ones_panic_sink(bytes, len)`；我们的实现把消息前 6 个字符 + 长度编进进程退出码
+（guest 里没有 printf，这是最便宜的一手）。第一次就抓到：
+
+    panic len=25  "attemp..."  → attempt to divide by zero
+
+对应的错误是字体：原来塞给它的 `SourceCodePro.otf` 解析不出度量，字号算出来是 0。
+换成库自带的 `FiraCodeNotoSans.woff2` + `swash`/`woff2` 默认特性之后，这条 panic 消失。
+
+顺带修掉自己分配器的一个真 bug：大块 `free` 时先 `MEMORY_UNMAP` 再写 header 的 magic，
+写完就踩在已经不在的页上（#PF，fault_address 落在 0x104ad010 那种堆地址）。现在先抹标记
+再解映射。
+
+当前卡点：分配器在某个请求上返回 NULL（退出码 0xf73c = 请求量低 12 位 0x73c），
+而 `stats.committed` 的读数看起来不合理。下一步是量清楚分配流量（次数/峰值/请求分布），
+别再靠猜。guest 一轮 ~40 秒且只能看到一个数字，量测量建议挪到 host 上做。

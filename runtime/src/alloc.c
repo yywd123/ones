@@ -46,26 +46,31 @@ static uint64_t chunk_cursor;
 static uint64_t chunk_end;
 static void *free_lists[ALLOC_CLASSES];
 static ones_alloc_stats_t stats = { .limit = ALLOC_DEFAULT_LIMIT };
+static uint64_t ignored_frees;
+static uint64_t allocs;
+static uint64_t frees;
+static uint64_t max_request;
 
 static uint64_t align_up(uint64_t value, uint64_t alignment)
 {
     return (value + alignment - 1) & ~(alignment - 1);
 }
 
-static void reserve(uint64_t bytes, uint64_t va, uint64_t *out_memory)
+static int reserve(uint64_t bytes, uint64_t va, uint64_t *out_memory)
 {
     if (stats.committed > stats.limit || bytes > stats.limit - stats.committed)
-        process_exit(0xe1);   /* 软上限是策略，不是内核拒绝：让它响亮地出现 */
+        return -1;   /* 软上限：策略在这一层，超了就明说没有 */
     int64_t memory = zero_memory_create(bytes, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (memory < 0)
-        process_exit(0xe2 + (uint64_t)(-memory));
+        return -1;
     if (zero_memory_map((uint64_t)memory, va, MEMORY_PROT_READ | MEMORY_PROT_WRITE)) {
         (void)zero_syscall6(SYSCALL_CAP_CLOSE, (uint64_t)memory, 0, 0, 0, 0, 0);
-        process_exit(0xe4);
+        return -1;
     }
     stats.committed += bytes;
     stats.chunks += 1;
     *out_memory = (uint64_t)memory;
+    return 0;
 }
 
 static void *allocate_big(uint64_t bytes, uint64_t alignment)
@@ -74,7 +79,8 @@ static void *allocate_big(uint64_t bytes, uint64_t alignment)
     uint64_t payload = align_up(va + ALLOC_BIG_HEADER, alignment);
     uint64_t map_len = align_up(payload + bytes - va, ZERO_PAGE_SIZE);
     uint64_t memory = 0;
-    reserve(map_len, va, &memory);
+    if (reserve(map_len, va, &memory))
+        return NULL;
     big_header_t *header = (big_header_t *)(payload - ALLOC_BIG_HEADER);
     header->magic = ALLOC_MAGIC_BIG;
     header->reserved = 0;
@@ -94,6 +100,7 @@ static void *allocate_big(uint64_t bytes, uint64_t alignment)
 
 void *ones_allocate(uint64_t bytes, uint64_t alignment)
 {
+    allocs++;
     if (alignment < 16)
         alignment = 16;
     if (alignment & (alignment - 1))
@@ -101,6 +108,8 @@ void *ones_allocate(uint64_t bytes, uint64_t alignment)
     if (bytes == 0)
         bytes = 1;
     stats.requested += bytes;
+    if (bytes > max_request)
+        max_request = bytes;
 
     if (bytes > ALLOC_BIG_BYTES || alignment > 16)
         return allocate_big(bytes, alignment);
@@ -123,7 +132,8 @@ void *ones_allocate(uint64_t bytes, uint64_t alignment)
     if (start + need > chunk_end) {
         uint64_t va = align_up(next_va, ZERO_PAGE_SIZE);
         uint64_t memory = 0;
-        reserve(ALLOC_CHUNK_BYTES, va, &memory);
+        if (reserve(ALLOC_CHUNK_BYTES, va, &memory))
+            return NULL;
         next_va = va + ALLOC_CHUNK_BYTES;
         chunk_cursor = va;
         chunk_end = va + ALLOC_CHUNK_BYTES;
@@ -144,8 +154,11 @@ void ones_release(void *pointer)
 {
     /* 我们只从 ALLOC_VA_BASE 之上发指针；低地址的 free 说明调用方给的
      * 不是我们的指针，读它的头会直接 #PF。 */
-    if ((uint64_t)pointer < ALLOC_VA_BASE)
+    frees++;
+    if ((uint64_t)pointer < ALLOC_VA_BASE) {
+        ignored_frees++;
         return;
+    }
     small_header_t *small = (small_header_t *)((uint64_t)pointer - ALLOC_SMALL_HEADER);
     if (small->magic == ALLOC_MAGIC_SMALL) {
         stats.in_use -= small->bytes;
@@ -157,17 +170,22 @@ void ones_release(void *pointer)
         return;
     }
     trailer_t *trailer = (trailer_t *)small;
-    if (trailer->magic != ALLOC_MAGIC_TRAILER)
+    if (trailer->magic != ALLOC_MAGIC_TRAILER) {
+        ignored_frees++;
         return;   /* 不是我们发出去的指针：不动它，也不崩 */
+    }
     big_header_t *header = (big_header_t *)((uint64_t)pointer - ALLOC_BIG_HEADER);
     if (header->magic != ALLOC_MAGIC_BIG)
         return;
     stats.in_use -= header->bytes;
-    (void)zero_syscall6(SYSCALL_MEMORY_UNMAP, header->memory, 0, 0, 0, 0, 0);
-    (void)zero_syscall6(SYSCALL_CAP_CLOSE, header->memory, 0, 0, 0, 0, 0);
-    stats.committed -= header->map_len;
+    /* 先抹掉标记再解映射：反过来的话下一次 free 会读到一个已经不在的页。 */
+    uint64_t memory = header->memory;
+    uint64_t map_len = header->map_len;
     header->magic = 0;
     trailer->magic = 0;
+    (void)zero_syscall6(SYSCALL_MEMORY_UNMAP, memory, 0, 0, 0, 0, 0);
+    (void)zero_syscall6(SYSCALL_CAP_CLOSE, memory, 0, 0, 0, 0, 0);
+    stats.committed -= map_len;
 }
 
 void ones_alloc_set_limit(uint64_t bytes)
