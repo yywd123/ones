@@ -1037,3 +1037,24 @@ root 侧 `PROCESS_WAIT` 拿到 `reason=NORMAL`，root 主线程 thread-exit 收�
 （`-Cpanic=immediate-abort`），fault 现场是 `terminal_new` 内 `call *MALLOC` 后 `test/jne`
 的失败分支 → 库拿到 null 分配或 Layout 溢出。下一步：给模块一个真正按 Layout 对齐的
 allocator（现在只是 16 字节对齐的碰撞分配器），或先确认库对 `MALLOC` 的调用约定。
+
+### 用户态分配器（ones/runtime/src/alloc.c）
+
+内核只做物理资源仲裁：给了就是真的给了。所以分配器不做预留、不 overcommit、不等
+oom_killer——每块内存背后都是 `MEMORY_CREATE` + `MEMORY_MAP` 真的 charge 过的页，
+要不到就返回 NULL。策略都在这一层：
+
+- 16 B..64 KiB 十三个大小类，free 按类挂回链表复用（库反复改尺寸不会吃光 chunk）；
+- 每个 chunk 1 MiB，不够再向内核要；>64 KiB 或要求 >16 对齐的走单独对象；
+- 大块 free 时 `MEMORY_UNMAP` + `CAP_CLOSE`，页真的还给内核；小块留在 chunk 里复用；
+- 软上限 64 MiB（`ones_alloc_set_limit`），超了返回 NULL，响亮而不是静默；
+- 计数器：requested / committed / in_use / peak_in_use / chunks；
+- 低地址指针（不是我们发的）直接忽略，不读头、不崩。
+
+M1c 的进展现状：模块装载、ring 3 执行、`terminal_new` 的参数顺序都已经实测确认
+（`objdump` 里 `mov %rdx,MALLOC` / `mov %rcx,FREE`，再用"哪个槽位被调用"探针验证过：
+整数参数是 `(display, font_buffer, malloc, free)`，`font_size` 走 xmm0）。字体字节用
+`.incbin` 随模块进 RX 段。剩下的卡点：`terminal_new` 内部会走到一个 `ud2`，而
+`-Cpanic=immediate-abort` 让 panic 不带任何消息；我们自己的分配器在两个测试里都
+没有返回过 NULL（诊断出口一次都没亮），所以不能断定是分配失败——更可能是库内部的
+容量/断言 panic。下一步把它放到 host 上跑（有 panic 消息和 gdb），别在 guest 里猜。

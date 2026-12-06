@@ -8,4 +8,13 @@ module_start:
     call child_entry
     ud2
 .size module_start, .-module_start
+
+/* 字体字节随模块进映像（RX 段，只读）。 */
+.section .rodata.font,"a",@progbits
+.global module_font_start
+module_font_start:
+    .incbin "/tmp/libos-terminal/fonts/SourceCodePro.otf"
+.global module_font_end
+module_font_end:
+
 .section .note.GNU-stack,"",@progbits

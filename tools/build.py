@@ -159,12 +159,14 @@ def main():
         if not args.module_lib or not args.module_lib.is_file():
             parser.error("--module-lib 需要一份真实的静态库")
         sources[2] = ROOT / "tests/module_probe/src/main.c"
+        flags += ["-I" + str(ROOT / "runtime/src")]
         extra_children = [{
             "name": "module",
             "sources": [ROOT / "tests/module_probe/src/stub.c",
                 ROOT / "tests/module_probe/src/module.ld",
                 ROOT / "tests/module_probe/src/start.S"],
-            "extra": [ROOT / "runtime/src/syscall.c", args.module_lib.resolve()],
+            "extra": [ROOT / "runtime/src/syscall.c",
+                ROOT / "runtime/src/alloc.c", args.module_lib.resolve()],
         }]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
