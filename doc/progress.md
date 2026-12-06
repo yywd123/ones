@@ -1105,3 +1105,26 @@ M1c 的进展现状：模块装载、ring 3 执行、`terminal_new` 的参数顺
 guest 侧还有最后一个坎：`woff2::decode::convert_woff2_to_ttf` 里往 `base+index` 写的时候
 `base` 约等于 0（fault_address=0x50），只在 bare-metal target 的构建上复现，host 不复现。
 下一步要么拿 qemu gdb 停在那条 rip 上看寄存器，要么对比 target JSON 的 codegen 选项。
+
+### M1c 打通：真库在 ring 3 里渲染出字形
+
+最后一个坎是 ABI：`objdump -dr` 对拍两份 `.a`（host 与 bare-metal）发现，
+`terminal_new` 里 `MALLOC := rcx` 在 host 上成立，bare-metal 上却是 `MALLOC := r8`、
+`FREE := r9`——也就是 bare-metal target 把 `font_size: f32` 放在了**整数寄存器**里，
+而不是 xmm0。于是正确调用是：
+
+    terminal_new(display, font_buffer, font_buffer_size, font_size_bits, malloc, free)
+                 rdi       rsi           rdx               rcx              r8      r9
+
+`font_size_bits` 用 `union { float; uint32_t; }` 取 16.0f 的位模式（0x41800000）。
+之前一直"分配失败/除零"，是因为这个槽位传了 0 或指针，库按位解释成 2e-44 的字号。
+
+现在的证据链（生产 EFI、TCG、`--features ab_glyph`、DejaVuSansMono.ttf，模块 590 KB：RX 177 KB、RW 629 KB 内存）：
+模块从 bundle 尾部取出、`elf_load` 建对象/封写/映射、ring 3 起线程、库建出终端、
+喂 `ones: third-party terminal, ring 3`、`terminal_flush` 画进 320x200 缓冲区、
+非背景像素 > 0 → 退出码 0x5a → root `PROCESS_WAIT` 拿到 NORMAL → root thread-exit。
+`tools/smoke.py` 整体 PASS（envelope `reason=root-main-thread-exit`）。
+
+分配器这轮的账：host 上同一份库 23,870 次分配、峰值 7.5 MB、单笔最大 3.8 MB；
+用我们的分配器时 committed 7.2 MB、峰值 6.9 MB、14 个 chunk。guest 侧的软上限先按
+256 MiB 放开，等有真实消费者再谈默认值。

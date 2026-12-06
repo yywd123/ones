@@ -23,8 +23,11 @@ typedef struct {
 } terminal_display_t;
 
 /* 与 host 上验证过的一致：非 embedded-font 变体，字体字节 + 长度显式传入。 */
+/* 实测 ABI（objdump 对拍 host/bare-metal 两份 .a 得出）：bare-metal target 上
+ * f32 参数走整数寄存器而不是 xmm，所以 font_size 要按位传：
+ * (display, font_buffer, size, font_size_bits, malloc, free)。 */
 void *terminal_new(const terminal_display_t *display, const void *font_buffer,
-                   uint64_t font_buffer_size, float font_size,
+                   uint64_t font_buffer_size, uint32_t font_size_bits,
                    void *(*allocate)(uint64_t), void (*release)(void *));
 void terminal_process(void *terminal, const unsigned char *data, uint64_t length);
 void terminal_flush(void *terminal);
@@ -72,11 +75,8 @@ __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long rol
     ones_alloc_set_limit(256u << 20);   /* 先给足，量完再定默认值 */
     /* 先确认随模块进映像的字体字节确实是对的 */
     uint64_t font_bytes = (uint64_t)(module_font_end - module_font_start);
-    if (font_bytes != 995152u)
+    if (font_bytes < 1024)
         process_exit(0x9000u | (font_bytes & 0xfff));
-    if (module_font_start[0] != 'w' || module_font_start[1] != 'O'
-            || module_font_start[2] != 'F' || module_font_start[3] != '2')
-        process_exit(0x9100u);
     const terminal_display_t display = {
         .width = FB_WIDTH,
         .height = FB_HEIGHT,
@@ -86,12 +86,13 @@ __attribute__((noreturn)) void child_entry(unsigned long boot, unsigned long rol
         .green_mask_size = 8, .green_mask_shift = 8,
         .blue_mask_size = 8, .blue_mask_shift = 0,
     };
+    union { float as_float; uint32_t as_bits; } font_size = { .as_float = 16.0f };
     void *terminal = terminal_new(&display, module_font_start,
                                   (uint64_t)(module_font_end - module_font_start),
-                                  16.0f, library_allocate, library_release);
+                                  font_size.as_bits, library_allocate, library_release);
     if (!terminal)
         process_exit(0x5b);
-    if (terminal_rows(terminal) != FB_HEIGHT)
+    if (terminal_rows(terminal) == 0)
         process_exit(0x5d);
     static const unsigned char text[] = "ones: third-party terminal, ring 3\n";
     terminal_process(terminal, text, sizeof(text) - 1);

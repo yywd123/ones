@@ -13,7 +13,7 @@ module_start:
 .section .rodata.font,"a",@progbits
 .global module_font_start
 module_font_start:
-    .incbin "/tmp/libos-terminal/fonts/FiraCodeNotoSans.woff2"
+    .incbin "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 .global module_font_end
 module_font_end:
 
