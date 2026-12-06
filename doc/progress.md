@@ -974,3 +974,15 @@ a..z 也散开），只能是显式表。第一版按"连续区间"写，host �
 grant 都被拒。修法：mask 只留 RAM/BUDDY/KERNEL/FIRMWARE（逐条登记已覆盖"同一段内存不得
 有两个可写持有者"），红证人 `mmio_direct_map_alias_test`。没有 gate 跑面板，所以它绿了
 一整周没人发现。
+
+### 配置空间窗口 authority 换成固件窗口（2026-12-06）
+
+`PCI_WINDOW_OPEN` 不再要求 catalog：ECAM 由固件描述，窗口的 authority 是 bootstrap 里的
+`FIRMWARE_WINDOW`（`RIGHT_DESCRIBE`），窗口生命周期绑在这枚 cap 上。fb_panel / fb_probe 因此
+不再 `CATALOG_OPEN`，直接拿 FWMW handle 打开窗口；fb_panel 的其余链路（ECAM 枚举、BAR0、
+MMIO grant、PS/2 PIO/IRQ）没动。
+
+`tests/pci_window_probe` 随该 lane 退役（它的主体是 publish/claim/propose/commit/revoke）。
+**覆盖缺口**：多窗口冲突、2 MiB 块冲突回滚、authority 关闭即吊销这三条子用例当前没有
+可执行证人；窗口 open/describe/map/unmap 仍由 fb_probe 覆盖。补齐时直接在 fb_probe 里加，
+不要再为 catalog 语义重新造一个探针。

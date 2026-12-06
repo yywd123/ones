@@ -2,7 +2,7 @@
  * ones 显存状态面板：MMIO resource grant 的第一个真实消费者。
  *
  * 链路：
- *   1. PCI：root 从 catalog 打开 MCFG window，映射一段 ECAM，枚举 bus0 找到
+ *   1. PCI：root 以固件窗口为 authority 打开 MCFG window，映射一段 ECAM，枚举 bus0 找到
  *      Bochs VGA（1234:1111/0x030000），从 BAR0 读出 linear framebuffer 的物理基址。
  *   2. 模式：DISPI 寄存器走 I/O 端口 0x1CE(index)/0x1CF(data)，由 PIO grant 读出
  *      xres/yres/bpp —— 不假设 1024x768。
@@ -32,6 +32,7 @@
 #include <zero/experimental/execution.h>
 #include <zero/experimental/memory_object.h>
 #include <zero/experimental/pci_window.h>
+#include <zero/experimental/firmware_window.h>
 #include <zero/experimental/resource_grant.h>
 #include <zero/experimental/wait.h>
 #include <zero/runtime.h>
@@ -536,12 +537,15 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(101);
 
     /* ---- 1. PCI：ECAM 里找到 Bochs VGA，读 BAR0 基址 ---- */
-    long catalog = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_CATALOG_OPEN,
-                          0, 0, 0, 0, 0, 0);
-    if (catalog < 0)
+    /* 配置空间窗口的 authority 是固件窗口（ECAM 由固件描述），不再经过设备目录。 */
+    const zero_experimental_construction_bootstrap_firmware_window_payload_t *fw =
+        zero_experimental_construction_bootstrap_find((const void *)bootstrap,
+            ZERO_EXPERIMENTAL_CONSTRUCTION_BOOTSTRAP_ATTACHMENT_FWMW, NULL);
+    if (!fw || (fw->flags & ZERO_EXPERIMENTAL_CONSTRUCTION_BOOTSTRAP_FLAG_ABSENT)
+            || !fw->handle)
         fail(102);
     uint64_t window = 0;
-    if (zero_experimental_pci_window_open((uint64_t)catalog, 0, &window) != 0
+    if (zero_experimental_pci_window_open(fw->handle, 0, &window) != 0
             || !window)
         fail(103);
     zero_experimental_pci_window_descriptor_t descriptor;
@@ -944,8 +948,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)mmio_space, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)catalog, 0, 0, 0, 0, 0))
+        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(197);
 
     /* 一行事实：mode / bar / 坐标 / 帧数，串口 ring 解码后可核对。 */

@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "pci-window-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--expect-no-mouse", action="store_true",
                         help="fb-probe 红证人：不注入鼠标时必须一次都不画")
@@ -125,11 +125,6 @@ def main():
                 ROOT / "tests/process_probe/src/start.S"],
             "extra": [ROOT / "runtime/src/syscall.c"],
         }]
-    elif args.program == "pci-window-probe":
-        sources[2] = ROOT / "tests/pci_window_probe/src/main.c"
-        child_sources = [ROOT / "tests/pci_window_probe/src/child.c",
-            ROOT / "tests/process_probe/src/child.ld",
-            ROOT / "tests/process_probe/src/start.S"]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
         # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。
