@@ -986,3 +986,33 @@ MMIO grant、PS/2 PIO/IRQ）没动。
 **覆盖缺口**：多窗口冲突、2 MiB 块冲突回滚、authority 关闭即吊销这三条子用例当前没有
 可执行证人；窗口 open/describe/map/unmap 仍由 fb_probe 覆盖。补齐时直接在 fb_probe 里加，
 不要再为 catalog 语义重新造一个探针。
+
+### 运行期加载 M1b：成员字节来自 bundle 尾部（2026-12-06）
+
+旧的子进程装载是 `objcopy -O binary` → `child_image.h` → root `.rodata` 里的扁平数组：
+每个 child 有 4096 字节硬上限（`image exceeds probe budget`），而且这些字节要跟 root 的
+128 KiB 映射预算抢位置。真库（`libos-terminal` 的 `.text` 就是 709 KiB 起）进不来。
+
+现在 producer（`tools/build.py :: bundle_tail`）把成员 ELF 放进 bundle 的 opaque tail，
+并写一份 ones 自己定义的目录 + 32 字节 trailer（`ZONETAIL` + tail_size + count + crc32）。
+root 用 `ones_bundle_find()` 按名字取成员：读 trailer → 反推 tail 起点 → 校验 magic/count/crc
+→ 取 offset/size。内核不认识这些字节，只把 bundle 映射进 root，`bundle_address`/`bundle_bytes`
+本来就在 bootstrap facts 里。
+
+装载方是 `runtime/src/elf_loader.c`：`elf_plan()` 纯校验（ELF64/ET_EXEC/段不重叠/W^X/entry
+落在 RX 的 file-backed 字节里，`p_memsz` 按页向上取整），`elf_load()` 逐段 create → 临时映射写
+字节 → unmap → 封 `NO_WRITE`（可执行段再封 `EXEC_FINAL`，内核要求）→ `MAP_INTO_PROCESS`。
+
+一起删掉的东西：`objcopy -O binary`、`*_image.h` 生成、4096 字节预算、`tests/device_claim_probe`
+（设备 lane 的最后消费者，随 lane 退役；`--program device-claim` 也从 build.py 摘掉）。
+
+判据：`tests/test_bundle_member.py` 7 条（正例 / 名字缺失 / trailer magic 坏 / CRC 不符 /
+成员越界 / count 不符 / bundle 比 trailer 还小 / 伪造 CRC）。红证人：CRC 比较改成恒真 →
+`FAIL forged crc accepted=0 wanted=1`。
+
+读数（`out/m1b-*`）：`child.elf` 9648 B、`client.elf` 5152 B、`tail.bin` 14880 B、
+`root.bnd` 129120 B；root 段仍在 128 KiB 映射预算内。smoke 全绿：ps2-probe（键+指针）、
+child-wait、ipc-probe、fb-probe、initial 均 rc=0；ones 单测 38 项 OK。
+
+**未覆盖**：ET_DYN / `R_X86_64_RELATIVE`（M2，同样在用户态做）；成员签名（信任=bundle 启动权）；
+unload（模块生命周期 = 进程生命周期）。

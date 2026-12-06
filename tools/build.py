@@ -15,6 +15,38 @@ UACPI_SOURCES = tuple(UACPI_ROOT / "source" / name for name in (
     "default_handlers.c", "io.c", "notify.c", "sleep.c", "registers.c",
     "resources.c", "event.c", "mutex.c", "osi.c"))
 
+def crc32_bytes(data):
+    """和 ABI 里的 crc32_update 同一套（初值 0、无末尾取反）。"""
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xEDB88320 if crc & 1 else crc >> 1
+    return crc
+
+
+def bundle_tail(output, names):
+    """成员 ELF 的目录 + 字节 + trailer。
+
+    布局是 ones 自己的（内核只把 bundle 原样映射进来）：尾部紧贴 bundle 末尾，
+    trailer 记尾巴自己的长度，所以生产者不需要知道 bundle 前面有多长。
+    """
+    import struct
+    blobs = [(name, (output / (name + ".elf")).read_bytes()) for name in names]
+    offset = 16 + 32 * len(blobs)
+    entries, body = bytearray(), bytearray()
+    for name, data in blobs:
+        entries += name.encode().ljust(16, b"\0")[:16] + struct.pack("<QQ", offset, len(data))
+        pad = (-len(data)) % 8
+        body += data + b"\0" * pad
+        offset += len(data) + pad
+    tail = bytearray(b"ZONETAL0" + struct.pack("<HHI", 1, len(blobs), 0))
+    tail += entries + body
+    tail += b"ZONETAIL" + struct.pack("<QII", len(tail), len(blobs),
+                                      crc32_bytes(tail)) + b"\0" * 8
+    return bytes(tail)
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -24,7 +56,7 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "device-claim", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--expect-no-mouse", action="store_true",
                         help="fb-probe 红证人：不注入鼠标时必须一次都不画")
@@ -39,8 +71,8 @@ def main():
     parser.add_argument("--bad-peer-waiter", action="store_true")
 
     args = parser.parse_args()
-    if args.bad_rights and args.program not in ("ipc-probe", "device-claim"):
-        parser.error("--bad-rights requires ipc-probe or device-claim")
+    if args.bad_rights and args.program != "ipc-probe":
+        parser.error("--bad-rights requires ipc-probe")
     if args.expect_no_mouse and args.program != "fb-probe":
         parser.error("--expect-no-mouse requires fb-probe")
     if args.peer_death and args.program != "ipc-probe":
@@ -73,9 +105,9 @@ def main():
         flags += ["-DONES_FB_EXPECT_NO_MOUSE=1"]
     sources = [ROOT / "runtime/src/x86_64/start.S",
         ROOT / "runtime/src/syscall.c", ROOT / "init/src/main.c"]
-    if args.program in ("uacpi", "firmware-probe", "device-claim", "ps2-probe"):
+    if args.program in ("uacpi", "firmware-probe", "ps2-probe"):
         sources.append(ROOT / "runtime/src/uacpi_osl.c")
-        if args.program in ("firmware-probe", "device-claim", "ps2-probe"):
+        if args.program in ("firmware-probe", "ps2-probe"):
             sources.append(ROOT / "runtime/src/firmware_discovery.c")
         if args.program == "ps2-probe":
             sources.append(ROOT / "runtime/src/ps2_discovery.c")
@@ -93,11 +125,6 @@ def main():
     declared_private = []
     if args.program == "device-probe":
         sources[2] = ROOT / "tests/device_probe/src/main.c"
-    elif args.program == "device-claim":
-        sources[2] = ROOT / "tests/device_claim_probe/src/main.c"
-        child_sources = [ROOT / "tests/device_claim_probe/src/child.c",
-            ROOT / "tests/process_probe/src/child.ld",
-            ROOT / "tests/process_probe/src/start.S"]
     elif args.program == "firmware-probe":
         sources[2] = ROOT / "tests/firmware_probe/src/main.c"
     elif args.program == "publish-probe":
@@ -105,7 +132,7 @@ def main():
     elif args.program == "ps2-probe":
         sources[2] = ROOT / "tests/ps2_probe/src/main.c"
         # child 直接复用生产控制器状态机与 PIO capability 适配层。
-        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src"), "-I" + str(ROOT / "runtime/src")]
         declared_private = [ROOT / "tests/ps2_probe/src/probe_boot.h"]
         child_sources = [ROOT / "tests/ps2_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
@@ -196,20 +223,10 @@ def main():
                      "-T", str(sources_c[1]),
                      "-o", str(output / (name + ".elf")),
                      str(output / (name + "-start.o")), str(output / (name + ".o")),
-                     *map(str, extra_objects_c)],
-                    ["objcopy", "-O", "binary", str(output / (name + ".elf")),
-                     str(output / (name + ".bin"))]]
+                     *map(str, extra_objects_c)]]
                 for command in commands:
                     subprocess.run(command, check=True, stdout=log,
                                    stderr=subprocess.STDOUT, timeout=60)
-                data = (output / (name + ".bin")).read_bytes()
-                if not 0 < len(data) <= 4096:
-                    raise ValueError(f"{name} image exceeds probe budget")
-                header = "child_image.h" if name == "child" else f"{name}_image.h"
-                symbol = "child_image" if name == "child" else f"{name}_image"
-                (output / header).write_text(
-                    f"static const unsigned char {symbol}[] = {{"
-                    + ",".join(str(byte) for byte in data) + "};\n")
                 child["objects"] = [output / (name + ".o"), output / (name + "-start.o")]
                 child["extra_objects"] = extra_objects_c
         flags += ["-I" + str(output)]
@@ -224,16 +241,27 @@ def main():
         if args.bad_peer_death:
             flags += ["-DONES_BAD_PEER_DEATH=1"]
 
+    if child_sources or extra_children:
+        sources += [ROOT / "runtime/src/elf_loader.c",
+                    ROOT / "runtime/src/bundle_member.c"]
+        if "-I" + str(ROOT / "runtime/src") not in flags:
+            flags += ["-I" + str(ROOT / "runtime/src")]
+
     objects = [output / (Path(source).stem + ".o") for source in sources]
     commands = [[args.cc, *flags, "-c", str(source), "-o", str(obj)]
                 for source, obj in zip(sources, objects)]
     linker = ROOT / "init/src/x86_64/init.ld"
     elf, bundle = output / "init.elf", output / "root.bnd"
     link_flags = ["-nostdlib", "-z", "noexecstack", "-T", str(linker), "-o", str(elf)]
-    if args.program in ("uacpi", "firmware-probe", "device-claim", "ps2-probe"):
+    if args.program in ("uacpi", "firmware-probe", "ps2-probe"):
         link_flags.append("--gc-sections")
-    commands += [["ld", *link_flags, *map(str, objects)],
-                 [sys.executable, str(packer), str(elf), str(bundle)]]
+    commands += [["ld", *link_flags, *map(str, objects)]]
+    pack = [sys.executable, str(packer), str(elf), str(bundle)]
+    if children:
+        tail = output / "tail.bin"
+        tail.write_bytes(bundle_tail(output, [child["name"] for child in children]))
+        pack += ["--opaque-tail", str(tail)]
+    commands.append(pack)
     with (output / "build.log").open("w") as log:
         for command in commands:
             log.write(json.dumps(command) + "\n")
@@ -263,8 +291,6 @@ def main():
                 continue
             if path in [item.resolve() for item in declared_private]:
                 continue
-            if path.parent == output and path.name.endswith("_image.h"):
-                continue
             # 编译器的标准C头是toolchain输入，不是Zero私有头。
             if path.is_relative_to("/usr"):
                 continue
@@ -288,7 +314,9 @@ def main():
               "compiler": subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
               "artifacts": {"init.elf": sha(elf), "root.bnd": sha(bundle)}}
     for child in children:
-        record["artifacts"][child["name"] + ".bin"] = sha(output / (child["name"] + ".bin"))
+        record["artifacts"][child["name"] + ".elf"] = sha(output / (child["name"] + ".elf"))
+    if children:
+        record["artifacts"]["tail.bin"] = sha(output / "tail.bin")
     (output / "manifest.json").write_text(json.dumps(record, indent=2) + "\n")
     print("ones build:", bundle)
 

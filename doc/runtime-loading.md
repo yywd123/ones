@@ -1,11 +1,13 @@
 # 运行期加载（M1）
 
-状态：ACTIVE（2026-12-06 起）。代码在 `runtime/src/elf_loader.{h,c}`。
+状态：M1a/M1b 完成（2026-12-06）。代码在 `runtime/src/elf_loader.{h,c}` 与
+`runtime/src/bundle_member.{h,c}`。
 
 ## 目标
 
-模块的字节来自 **bundle**，不再被 `objcopy -O binary` 压成 root `.rodata` 里的扁平数组
-（现在每个 child 上限 4096 字节，超了构建直接报 `image exceeds probe budget`，任何真库都进不来）。
+模块的字节来自 **bundle 尾部**。旧的 `objcopy -O binary` → `child_image.h` 路径已经删掉：
+它把每个 child 压进 root 的 `.rodata`，既占 root 的 128 KiB 映射预算，又有 4096 字节的
+`image exceeds probe budget` 上限——任何真库都进不来。
 
 装载是**用户态机制**：解析、建对象、写字节、封写、映射、设入口都在 ones 这一侧完成。
 内核只做两件事：提供 `MEMORY_CREATE` / `MEMORY_MAP` / `MEMORY_MAP_INTO_PROCESS` /
@@ -50,15 +52,36 @@
 
 `elf_load()` 失败时按段回滚（关闭已建对象），不留半个镜像。
 
+## 尾块格式（producer = `tools/build.py :: bundle_tail`）
+
+    bundle = [kernel 索引 + root 段字节][tail][trailer]
+
+- `tail`：16 字节头（`ZONETAL0` + u16 版本 + u16 成员数）+ 每个成员 32 字节
+  （`name[16]` / u64 offset / u64 size，offset 相对 tail 起点）+ 数据（8 字节对齐）；
+- `trailer`：最后 32 字节（`ZONETAIL` + u64 tail_size + u32 count + u32 crc32），
+  `tail_size` 只是尾巴自己的长度，所以 producer 不需要知道 bundle 前面有多长；
+- root 侧 `ones_bundle_find(facts.bundle_address, facts.bundle_bytes, name, &member)`：
+  读 trailer → 按 `tail_size` 反推 tail 起点 → 校验 magic/count/crc32 → 按名字取成员。
+  CRC 用 ABI 里已有的 `crc32_update`，坏布局（越界 offset、count 不符、CRC 不符）全部拒绝。
+
+内核完全不解释这些字节，它只把 bundle 映射进 root（`bundle_address`/`bundle_bytes`
+在 bootstrap facts 里，本来就是给它自己的构造用的）。
+
 ## 子步骤与验收
 
 - **M1a 用户态 loader**（已完成）
   `elf_plan()` + `elf_load()`；`tests/test_elf_loader.py` 9 条判据（1 正例 + 8 个坏镜像：
   W+X、entry 落 RW、entry 越过 filesz、filesz>memsz、machine 错、ET_DYN、两段重叠、段数超限）。
   红证人：去掉 W^X 判据 → `FAIL W+X accepted=1 wanted=0`。
-- **M1b 字节来源与首个消费者**
-  成员目录进 bundle tail；`ps2-probe` 的 child 改成 `elf_load()` 装载；删掉 `child_image.h`
-  那条 objcopy 路径与 4 KiB 预算。
+- **M1b 字节来源与首个消费者**（已完成）
+  成员目录进 bundle tail（见上）；`ps2-probe` 的 child/client、`fb-probe` 的 stats reader、
+  `process_probe` 的 child 全部改成 `elf_load()`；`objcopy -O binary`、`*_image.h`、
+  4096 字节预算一起删掉（旧的 `tests/device_claim_probe` 是设备 lane 的最后消费者，
+  随 lane 一起退役）。`tests/test_bundle_member.py` 7 条判据钉住尾块：正例、名字缺失、
+  trailer magic 坏、CRC 不符、成员越界、count 不符、bundle 比 trailer 还小、伪造 CRC。
+  红证人：把 CRC 比较改成恒真 → `FAIL forged crc accepted=0 wanted=1`。
+  读数：ps2-probe 两个成员 `child.elf` 9648 B / `client.elf` 5152 B，tail 14880 B，
+  bundle 129120 B（root 段仍在 128 KiB 预算内）。
 - **M1c 大模块**
   装 libos-terminal（host 实测 `ab_glyph` 变体 `.text ≈ 709 KiB`，默认 swash 变体 ≈ 3.35 MiB）；
   记录装载耗时与段数上限的真实读数。

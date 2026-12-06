@@ -56,9 +56,10 @@ class ChildBuildTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             manifest = json.loads((Path(directory)/'manifest.json').read_text())
             self.assertEqual(manifest['program'], 'ps2-probe')
-            self.assertIn('child.bin', manifest['artifacts'])
-            # child 链接生产控制器状态机与 PIO 适配层，仍须落在 probe 预算内。
-            self.assertLessEqual((Path(directory) / 'child.bin').stat().st_size, 4096)
+            # 成员是 ELF：段、权限、入口来自镜像本身，root 只拿名称去尾部找。
+            self.assertIn('child.elf', manifest['artifacts'])
+            self.assertIn('client.elf', manifest['artifacts'])
+            self.assertIn('tail.bin', manifest['artifacts'])
 
     def test_child_wait_build_has_separate_payload(self):
         packer = json.loads((ROOT / 'out/build/manifest.json').read_text())['packer']['path']
@@ -68,8 +69,9 @@ class ChildBuildTests(unittest.TestCase):
                 '--output', directory, '--program', 'child-wait'], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             manifest = json.loads((Path(directory) / 'manifest.json').read_text())
-            self.assertIn('child.bin', manifest['artifacts'])
-            self.assertTrue((Path(directory) / 'child.bin').stat().st_size > 0)
+            self.assertIn('child.elf', manifest['artifacts'])
+            self.assertIn('tail.bin', manifest['artifacts'])
+            self.assertGreater((Path(directory) / 'child.elf').stat().st_size, 0)
 
     def test_fb_panel_build_and_red_witness_identity(self):
         """fb-probe：绘制在 root，guest 只读共享页；红证人 flag 必须进目标。"""
@@ -84,10 +86,8 @@ class ChildBuildTests(unittest.TestCase):
             manifest = json.loads((build / 'manifest.json').read_text())
             self.assertEqual(manifest['program'], 'fb-probe')
             self.assertFalse(manifest['expect_no_mouse'])
-            self.assertIn('child.bin', manifest['artifacts'])
-            self.assertLessEqual((build / 'child.bin').stat().st_size, 4096)
-            # 绘制与控制器都在 root：child 只是一个 0.5 KiB 量级的页面读者。
-            self.assertLess((build / 'child.bin').stat().st_size, 1024)
+            self.assertIn('child.elf', manifest['artifacts'])
+            self.assertIn('tail.bin', manifest['artifacts'])
 
             negative = Path(directory) / 'fb-negative'
             result = subprocess.run([sys.executable, str(ROOT / 'tools/build.py'),

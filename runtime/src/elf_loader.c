@@ -79,8 +79,14 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
     bool entry_backed = false;
     for (uint16_t index = 0; index < phnum; index++) {
         const uint8_t *phdr = image + phoff + (size_t)index * ELF_PHDR_BYTES;
-        if (rd32(phdr) != ELF_PT_LOAD)
-            return -1;
+        /* 只加载 PT_LOAD；PT_GNU_STACK 之类的描述性项跳过。
+         * PT_INTERP / PT_DYNAMIC / PT_TLS 要解释器或重定位器，这里没有。 */
+        uint32_t kind = rd32(phdr);
+        if (kind != ELF_PT_LOAD) {
+            if (kind == 2u || kind == 3u || kind == 7u)
+                return -1;
+            continue;
+        }
         uint32_t flags = rd32(phdr + 4);
         uint64_t offset = rd64(phdr + 8);
         uint64_t vaddr = rd64(phdr + 16);
@@ -97,12 +103,17 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
             return -1;
         if (align > 1 && ((align & (align - 1)) || vaddr % align != offset % align))
             return -1;
-        if ((vaddr % ZERO_PAGE_SIZE) || (memsz % ZERO_PAGE_SIZE))
+        if (vaddr % ZERO_PAGE_SIZE)
             return -1;
         if (memsz > image_bytes * 16u)    /* 段比镜像大一个数量级，肯定写错了 */
             return -1;
-        uint64_t end = vaddr + memsz;
-        if (end < vaddr)
+        /* 段的 memsz/filesz 是字节数，不保证页整数倍：装载按页向上取整，
+         * 重叠检测也用取整后的区间，否则 0xfc8 这种尾巴会漏判。 */
+        if (memsz == 0)
+            return -1;
+        uint64_t pages = (memsz + ZERO_PAGE_SIZE - 1) & ~(ZERO_PAGE_SIZE - 1);
+        uint64_t end = vaddr + pages;
+        if (end < vaddr || end - vaddr > ELF_MAX_MAPPING_BYTES)
             return -1;
         for (uint32_t previous = 0; previous < plan.segment_count; previous++) {
             const elf_segment_t *other = &plan.segments[previous];
@@ -110,7 +121,7 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
             if (vaddr < other_end && other->virtual_address < end)
                 return -1;
         }
-        mapped += memsz;
+        mapped += pages;
         if (mapped > ELF_MAX_MAPPING_BYTES)
             return -1;
         uint32_t prot = MEMORY_PROT_READ;
@@ -124,7 +135,7 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
         segment->virtual_address = vaddr;
         segment->file_offset = offset;
         segment->file_bytes = filesz;
-        segment->memory_bytes = memsz;
+        segment->memory_bytes = pages;
         segment->protections = prot;
     }
     if (!entry_backed)
@@ -147,7 +158,8 @@ long elf_load(uint64_t target_process, const uint8_t *image,
     for (uint32_t index = 0; index < plan.segment_count; index++) {
         const elf_segment_t *segment = &plan.segments[index];
         long object = zero_syscall6(SYSCALL_MEMORY_CREATE, segment->memory_bytes,
-                                    CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE,
+                                    CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_SEAL
+                                        | CAP_RIGHT_CLOSE,
                                     0, 0, 0, 0);
         if (object < 0)
             return -2;
@@ -165,11 +177,14 @@ long elf_load(uint64_t target_process, const uint8_t *image,
             (void)capacity_close((uint64_t)object);
             return -4;
         }
-        /* 非可写段先封写：装进目标之后任何人都改不了它。 */
-        if (!(segment->protections & MEMORY_PROT_WRITE)
-                && zero_syscall6(SYSCALL_MEMORY_SEAL, (uint64_t)object, 0,
-                                 segment->memory_bytes, MEMORY_SEAL_NO_WRITE,
-                                 0, 0) != 0) {
+        /* 封存要在映射进目标之前：内核要求 EXEC 映射必须已 EXEC_FINAL。 */
+        uint64_t seals = 0;
+        if (segment->protections & MEMORY_PROT_EXEC)
+            seals |= MEMORY_SEAL_EXEC_FINAL;
+        if (!(segment->protections & MEMORY_PROT_WRITE))
+            seals |= MEMORY_SEAL_NO_WRITE;
+        if (seals && zero_syscall6(SYSCALL_MEMORY_SEAL, (uint64_t)object, 0,
+                                   segment->memory_bytes, seals, 0, 0) != 0) {
             (void)capacity_close((uint64_t)object);
             return -5;
         }

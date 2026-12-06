@@ -27,8 +27,8 @@
 
 #include <uacpi/resources.h>
 
-#include "child_image.h"
-#include "client_image.h"
+#include "bundle_member.h"
+#include "elf_loader.h"
 #include "event.h"
 #include "probe_boot.h"
 #include "ps2_discovery.h"
@@ -141,26 +141,11 @@ typedef struct launch_plan {
 /* 建代码/栈/引导页并把进程拉起来：两个 guest 进程共用这一条形状。 */
 static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
 {
-    if (plan->image_size > ZERO_PAGE_SIZE || plan->boot_size > ZERO_PAGE_SIZE)
+    if (plan->boot_size > ZERO_PAGE_SIZE)
         fail(fail_base, plan->process);
-    long code = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_PROTECT | CAP_RIGHT_MEMORY_SEAL
-            | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    if (code < 0)
-        fail(fail_base, plan->process);
-
-    if (invoke(SYSCALL_MEMORY_MAP, code, PARENT_CODE_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
-        fail(fail_base + 1, plan->process);
-    for (unsigned i = 0; i < plan->image_size; ++i)
-        ((volatile unsigned char *)PARENT_CODE_VA)[i] = plan->image[i];
-    if (invoke(SYSCALL_MEMORY_PROTECT, code, MEMORY_PROT_READ, 0, 0, 0, 0)
-        || invoke(SYSCALL_MEMORY_SEAL, code, 0, ZERO_PAGE_SIZE,
-               MEMORY_SEAL_EXEC_FINAL | MEMORY_SEAL_NO_WRITE, 0, 0)
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               code, plan->process, CHILD_CODE_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_EXEC, 0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, code, 0, 0, 0, 0, 0))
+    /* 代码段由 ELF loader 装载：段、权限、封存、入口都来自镜像本身。 */
+    uint64_t entry = 0;
+    if (elf_load((uint64_t)plan->process, plan->image, plan->image_size, &entry))
         fail(fail_base + 2, plan->process);
 
     /* 每个线程一个栈：栈区间必须已经映射，否则 THREAD_CREATE 直接拒绝。 */
@@ -195,7 +180,7 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
             .size = sizeof(request),
             .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
             .process = (uint64_t)plan->process,
-            .instruction_pointer = CHILD_CODE_VA,
+            .instruction_pointer = entry,
             .stack_pointer = plan->threads[i].stack_va + CHILD_STACK_BYTES - 16,
             .stack_base = plan->threads[i].stack_va,
             .stack_size = CHILD_STACK_BYTES,
@@ -290,6 +275,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
                 (const void *)bootstrap, (size_t)bytes, &facts) != 0
             || !facts.root_quota_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101, 0);
+    ones_bundle_member_t child_member, client_member;
+    if (ones_bundle_find(facts.bundle_address, facts.bundle_bytes, "child",
+                         &child_member)
+            || ones_bundle_find(facts.bundle_address, facts.bundle_bytes, "client",
+                                &client_member))
+        fail(167, 0);   /* 尾部没有成员目录：生产者没把它放进去 */
+
     const zero_experimental_construction_bootstrap_firmware_window_payload_t *fw =
         zero_experimental_construction_bootstrap_find((const void *)bootstrap,
             ZERO_EXPERIMENTAL_CONSTRUCTION_BOOTSTRAP_ATTACHMENT_FWMW, NULL);
@@ -501,8 +493,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     };
     launch_plan_t driver_plan = {
         .process = child,
-        .image = child_image,
-        .image_size = sizeof(child_image),
+        .image = child_member.bytes,
+        .image_size = child_member.size,
         .boot = &driver_boot,
         .boot_size = sizeof(driver_boot),
         .thread_count = 2,
@@ -524,8 +516,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     };
     launch_plan_t client_plan = {
         .process = client,
-        .image = client_image,
-        .image_size = sizeof(client_image),
+        .image = client_member.bytes,
+        .image_size = client_member.size,
         .boot = &client_boot,
         .boot_size = sizeof(client_boot),
         .thread_count = 1,

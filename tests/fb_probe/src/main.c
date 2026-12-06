@@ -37,7 +37,8 @@
 #include <zero/experimental/wait.h>
 #include <zero/runtime.h>
 
-#include "child_image.h"
+#include "bundle_member.h"
+#include "elf_loader.h"
 #include "controller.h"
 #include "fb_probe_boot.h"
 #include "pointer.h"
@@ -50,6 +51,8 @@
 #define FB_VA UINT64_C(0x60000000)
 /* 共享页的第二个消费者：一个只读统计页的 guest 进程。 */
 #define CHILD_CODE_VA UINT64_C(0x7000000)
+
+static ones_bundle_member_t child_member;
 #define CHILD_STACK_VA UINT64_C(0x7800000)
 #define CHILD_BOOT_VA UINT64_C(0x7900000)
 #define CHILD_STATS_VA UINT64_C(0x7a00000)
@@ -435,26 +438,10 @@ static long create_stats_reader(uint64_t quota_domain, uint64_t *out_identity)
 static void launch_stats_reader(long process, long stats_page,
                                 const fb_child_boot_t *boot)
 {
-    if (sizeof(child_image) > ZERO_PAGE_SIZE)
+    /* 代码段由 ELF loader 装载：段、权限、封存、入口都来自镜像本身。 */
+    uint64_t entry = 0;
+    if (elf_load((uint64_t)process, child_member.bytes, child_member.size, &entry))
         fail(198);
-    /* 代码页：本进程可写地拷进去，再收回写权并 seal，最后只读映射给 child。 */
-    long code = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_PROTECT | CAP_RIGHT_MEMORY_SEAL
-            | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
-    if (code < 0
-        || invoke(SYSCALL_MEMORY_MAP, code, PARENT_CODE_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
-        fail(198);
-    for (unsigned i = 0; i < sizeof(child_image); i++)
-        ((volatile unsigned char *)PARENT_CODE_VA)[i] = child_image[i];
-    if (invoke(SYSCALL_MEMORY_PROTECT, code, MEMORY_PROT_READ, 0, 0, 0, 0)
-        || invoke(SYSCALL_MEMORY_SEAL, code, 0, ZERO_PAGE_SIZE,
-               MEMORY_SEAL_EXEC_FINAL | MEMORY_SEAL_NO_WRITE, 0, 0)
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               code, (uint64_t)process, CHILD_CODE_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_EXEC, 0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, code, 0, 0, 0, 0, 0))
-        fail(199);
 
     long stack = invoke(SYSCALL_MEMORY_CREATE, CHILD_STACK_BYTES,
         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
@@ -489,7 +476,7 @@ static void launch_stats_reader(long process, long stats_page,
         .size = sizeof(thread),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
         .process = (uint64_t)process,
-        .instruction_pointer = CHILD_CODE_VA,
+        .instruction_pointer = entry,
         .stack_pointer = CHILD_STACK_VA + CHILD_STACK_BYTES - 16,
         .stack_base = CHILD_STACK_VA,
         .stack_size = CHILD_STACK_BYTES,
@@ -535,6 +522,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
                 (const void *)bootstrap, (size_t)bytes, &facts) != 0
             || !facts.root_quota_domain || facts.page_size != ZERO_PAGE_SIZE)
         fail(101);
+    if (ones_bundle_find(facts.bundle_address, facts.bundle_bytes, "child",
+                         &child_member))
+        fail(102);   /* 尾部没有成员目录：生产者没把它放进去 */
 
     /* ---- 1. PCI：ECAM 里找到 Bochs VGA，读 BAR0 基址 ---- */
     /* 配置空间窗口的 authority 是固件窗口（ECAM 由固件描述），不再经过设备目录。 */
