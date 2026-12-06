@@ -1016,3 +1016,24 @@ child-wait、ipc-probe、fb-probe、initial 均 rc=0；ones 单测 38 项 OK。
 
 **未覆盖**：ET_DYN / `R_X86_64_RELATIVE`（M2，同样在用户态做）；成员签名（信任=bundle 启动权）；
 unload（模块生命周期 = 进程生命周期）。
+
+### M1c：真第三方库（libos-terminal）装进 ring 3
+
+`tests/module_probe` + `tools/build.py --program module-probe --module-lib <libos_terminal.a>`：
+成员 `module` 是一个真的 ET_EXEC，源码是 `stub.c` + 库，链接脚本 `module.ld` 把它切成
+两段——`.text`/`.rodata` 一段 RX、`.data`/`.bss` 一段 RW，没有 W+X。root 从 bundle 尾部
+取出这些字节，`elf_load()` 建对象、写字节、封写、映射，起线程等它退出。
+
+实测（生产 EFI、TCG；`--features ab_glyph` 构建）：成员 384,624 B，RX 171 KB、RW 176 KB，
+bundle 389,544 B。模块在 ring 3 跑起来、调库的 `terminal_rows(0)` 返回 0，退出码 0x5a，
+root 侧 `PROCESS_WAIT` 拿到 `reason=NORMAL`，root 主线程 thread-exit 收尾。
+（中途拿 6.8 MB bss 的变体试过：那段跨过 2 MiB，正好压到内核的大页映射路径。）
+
+顺带撞掉一条假上限：`elf_plan()` 原来有 `memsz > image_bytes * 16` 的"大一个数量级"启发式，
+真库的 6.8 MB bss 撞上它。物理边界（`memsz >= filesz`、每段/总映射上限、配额 charge）都在，
+这条启发式只是替真正的越界判据遮丑，已删。
+
+未闭合：`-DMODULE_CALL_LIBRARY` 真调 `terminal_new()` 时库自己在分配路径上 `ud2`
+（`-Cpanic=immediate-abort`），fault 现场是 `terminal_new` 内 `call *MALLOC` 后 `test/jne`
+的失败分支 → 库拿到 null 分配或 Layout 溢出。下一步：给模块一个真正按 Layout 对齐的
+allocator（现在只是 16 字节对齐的碰撞分配器），或先确认库对 `MALLOC` 的调用约定。

@@ -105,8 +105,6 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
             return -1;
         if (vaddr % ZERO_PAGE_SIZE)
             return -1;
-        if (memsz > image_bytes * 16u)    /* 段比镜像大一个数量级，肯定写错了 */
-            return -1;
         /* 段的 memsz/filesz 是字节数，不保证页整数倍：装载按页向上取整，
          * 重叠检测也用取整后的区间，否则 0xfc8 这种尾巴会漏判。 */
         if (memsz == 0)

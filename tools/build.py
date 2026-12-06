@@ -56,7 +56,9 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe"), default="initial")
+    parser.add_argument("--module-lib", type=Path,
+                        help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
     parser.add_argument("--bad-expectation", action="store_true")
     parser.add_argument("--expect-no-mouse", action="store_true",
                         help="fb-probe 红证人：不注入鼠标时必须一次都不画")
@@ -152,6 +154,18 @@ def main():
                 ROOT / "tests/process_probe/src/start.S"],
             "extra": [ROOT / "runtime/src/syscall.c"],
         }]
+    elif args.program == "module-probe":
+        # 成员的形状由 module.ld 决定：RX 段 + RW 段，没有 W+X。
+        if not args.module_lib or not args.module_lib.is_file():
+            parser.error("--module-lib 需要一份真实的静态库")
+        sources[2] = ROOT / "tests/module_probe/src/main.c"
+        extra_children = [{
+            "name": "module",
+            "sources": [ROOT / "tests/module_probe/src/stub.c",
+                ROOT / "tests/module_probe/src/module.ld",
+                ROOT / "tests/module_probe/src/start.S"],
+            "extra": [ROOT / "runtime/src/syscall.c", args.module_lib.resolve()],
+        }]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
         # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。
@@ -209,6 +223,9 @@ def main():
         with (output / "child-build.log").open("w") as log:
             for child in children:
                 name, sources_c, extra = child["name"], child["sources"], child["extra"]
+                archives = [Path(source) for source in extra
+                            if Path(source).suffix in (".a", ".rlib")]
+                extra = [source for source in extra if source not in archives]
                 extra_objects_c = [output / (name + "-" + Path(source).stem + ".o")
                                    for source in extra]
                 commands = [
@@ -223,7 +240,7 @@ def main():
                      "-T", str(sources_c[1]),
                      "-o", str(output / (name + ".elf")),
                      str(output / (name + "-start.o")), str(output / (name + ".o")),
-                     *map(str, extra_objects_c)]]
+                     *map(str, extra_objects_c), *map(str, archives)]]
                 for command in commands:
                     subprocess.run(command, check=True, stdout=log,
                                    stderr=subprocess.STDOUT, timeout=60)
@@ -299,8 +316,8 @@ def main():
     if undeclared:
         raise ValueError("undeclared ABI snapshot header: " + ", ".join(undeclared))
     record = {"abi_manifest_sha256": sha(abi / "manifest.json"),
-              "sources": {str(p.relative_to(ROOT)): sha(p) for p in
-                          sources + [linker]
+              "sources": {(str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)): sha(p)
+                          for p in sources + [linker]
                           + [item for child in children for item in child["sources"] + child["extra"]]},
               "program": args.program, "bad_expectation": args.bad_expectation,
               "expect_no_mouse": args.expect_no_mouse,
