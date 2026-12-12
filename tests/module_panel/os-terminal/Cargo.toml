@@ -1,0 +1,22 @@
+[package]
+name = "libos-terminal"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# 面板用的第三方终端库的 C ABI 外壳。上游 `os-terminal` 只提供 Rust API，
+# 这里把它包成 staticlib 交给 guest linker；allocator 与 panic 出口都由 Zero 侧提供。
+[lib]
+name = "os_terminal_abi"
+crate-type = ["staticlib"]
+
+[dependencies.os-terminal]
+version = "0.7.4"
+default-features = false
+features = ["ab_glyph"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1

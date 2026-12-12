@@ -56,7 +56,9 @@ def main():
     parser.add_argument("--packer", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "out/build")
     parser.add_argument("--cc", default="gcc")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe"), default="initial")
+    parser.add_argument("--panel-live", action="store_true",
+                        help="panel 常驻不自动退出（手动看效果时用）")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel"), default="initial")
     parser.add_argument("--module-lib", type=Path,
                         help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
     parser.add_argument("--bad-expectation", action="store_true")
@@ -165,6 +167,27 @@ def main():
             "sources": [ROOT / "tests/module_probe/src/stub.c",
                 ROOT / "tests/module_probe/src/module.ld",
                 ROOT / "tests/module_probe/src/start.S"],
+            "extra": [ROOT / "runtime/src/syscall.c",
+                ROOT / "runtime/src/alloc.c", args.module_lib.resolve()],
+        }]
+    elif args.program == "panel":
+        # 面板：root 拿固件窗口/MMIO 映射显存 + PS/2 PIO，模块在 ring 3 里跑真终端库。
+        # 拖尾/指针画面已去掉，root 只做"转发字节 + 贴屏"。
+        if not args.module_lib or not args.module_lib.is_file():
+            parser.error("--module-lib 需要一份真实的静态库")
+        sources[2] = ROOT / "tests/module_panel/src/main.c"
+        if args.panel_live:
+            flags += ["-DONES_PANEL_LIVE=1"]
+        sources += [ROOT / "drivers/ps2/src/ps2_capability.c",
+            ROOT / "drivers/ps2/src/controller.c",
+            ROOT / "runtime/src/serial.c"]
+        flags += ["-I" + str(ROOT / "runtime/src"),
+                  "-I" + str(ROOT / "drivers/ps2/src")]
+        extra_children = [{
+            "name": "module",
+            "sources": [ROOT / "tests/module_panel/src/stub.c",
+                ROOT / "tests/module_panel/src/module.ld",
+                ROOT / "tests/module_panel/src/start.S"],
             "extra": [ROOT / "runtime/src/syscall.c",
                 ROOT / "runtime/src/alloc.c", args.module_lib.resolve()],
         }]

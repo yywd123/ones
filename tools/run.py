@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """开一个带窗口的 QEMU，用真实键鼠玩我们自己的画面。
 
-    python3 tools/run.py                 # 交互式显存面板 fb-panel（默认，开着不动也在跑）
-    python3 tools/run.py --program fb-probe   # 一次性探针（跑完断言就退出，画面停住）
-    python3 tools/run.py --program ps2-probe
-    python3 tools/run.py --kernel-rebuild    # 内核/ABI 变了才需要
-    python3 tools/run.py --accel tcg         # 想看得更"真"或用 kvm 时手动指定
+    python3 tools/run.py                 # 全屏终端面板 panel（默认，常驻不退出）
+    python3 tools/run.py --program fb-panel    # 旧的显存面板（对照用）
+    python3 tools/run.py --program fb-probe    # 一次性探针（跑完断言就退出，画面停住）
+    python3 tools/run.py --kernel-rebuild      # 内核/ABI 变了才需要
+    python3 tools/run.py --accel tcg           # 想看得更"真"或用 kvm 时手动指定
 
 它做的事只有四步：内核 build-inputs → ones ABI → bundle → 组装 ESP 并起 QEMU。
 不做判定：这是交互模式，看到什么就是什么（headless 验收仍走 tools/smoke.py）。
 加速默认 auto：有 /dev/kvm 就用 kvm + `-cpu host`，否则回退 tcg + `-cpu max`。
+
+`--program panel` 会顺带编那份第三方终端库（cargo，离线）并加 `--panel-live`，
+所以它在窗口里不会自己退出；要 headless 截图仍然用 tools/smoke.py。
 """
 import argparse
 import os
@@ -22,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ZERO = Path(os.environ.get("ZERO_REPO", ROOT.parent / "zero")).resolve()
 FIRMWARE = Path(os.environ.get("ZERO_FIRMWARE", "/usr/share/ovmf/OVMF.fd"))
 OUT = ROOT / "out" / "run"
+MODULE_LIB = (ROOT / "tests" / "module_panel" / "os-terminal" / "target"
+              / "x86_64-unknown-none" / "release" / "libos_terminal_abi.a")
 
 
 def python(script, *args):
@@ -63,6 +68,18 @@ def choose_accel(request):
     return "tcg", "max"
 
 
+def module_lib():
+    """panel 用的第三方库：优先用现成产物，缺了就在仓库里离线编一遍。"""
+    if MODULE_LIB.exists():
+        return MODULE_LIB
+    print("+ cargo build --release --target x86_64-unknown-none --offline")
+    subprocess.run(["cargo", "build", "--release", "--target", "x86_64-unknown-none",
+                    "--offline"], cwd=MODULE_LIB.parents[3], check=True)
+    if not MODULE_LIB.exists():
+        sys.exit("第三方终端库没编出来：" + str(MODULE_LIB))
+    return MODULE_LIB
+
+
 def build_bundle(program):
     abi = OUT / "abi"
     if abi.exists():
@@ -73,17 +90,20 @@ def build_bundle(program):
     build = OUT / f"build-{program}"
     if build.exists():
         shutil.rmtree(build)
+    extra = []
+    if program == "panel":
+        extra = ["--module-lib", str(module_lib()), "--panel-live"]
     subprocess.run(python(ROOT / "tools" / "build.py", "--abi", abi,
                           "--packer", ZERO / "scripts" / "pack-root-bundle.py",
-                          "--program", program, "--output", build), check=True)
+                          "--program", program, "--output", build, *extra), check=True)
     return build
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--program", default="fb-panel",
-                        help="ones 的 program 名（默认 fb-panel：一直运行、10Hz 重画；"
-                             "fb-probe 是一次性探针）")
+    parser.add_argument("--program", default="panel",
+                        help="ones 的 program 名（默认 panel：全屏终端，常驻；"
+                             "fb-panel 是旧的显存面板，fb-probe 是一次性探针）")
     parser.add_argument("--kernel-rebuild", action="store_true")
     parser.add_argument("--no-build", action="store_true", help="复用上次的 bundle")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
