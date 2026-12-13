@@ -13,7 +13,12 @@
 #include <zero/experimental/construction.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/firmware_window.h>
+#include <zero/experimental/resource_grant.h>
 #include <zero/runtime.h>
+
+#include "serial.h"
+
+static ones_serial_t g_log;
 
 #include "uacpi_osl.h"
 
@@ -99,13 +104,18 @@ static uacpi_iteration_decision find_pnp0501(void *user,
 
 static void debug_text(const char *text, uint64_t length)
 {
-    (void)zero_syscall6(SYSCALL_DEBUG_WRITE, (uintptr_t)text, length, 0, 0, 0, 0);
+    ones_serial_write(&g_log, text, length);
 }
 
 
 __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 {
     zero_experimental_construction_bootstrap_facts_t facts;
+    long pio_space = zero_syscall6(
+        ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
+        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    if (pio_space < 0 || ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
+        process_exit(0x7f0);   /* 日志通道拿不到就是测试设施坏了 */
     if (!bootstrap
             || zero_experimental_construction_bootstrap_open(
                 (const void *)bootstrap, (size_t)bytes, &facts) != 0)
@@ -155,7 +165,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (found.io_base != 0x2f8 || found.io_length != 8 || found.irq != 3)
         process_exit(64);
 
-    debug_text("ones: PNP0501 COM2 io=0x2f8/8 irq=3\\n", 40);
+    static const char com2_line[] = "ones: PNP0501 COM2 io=0x2f8/8 irq=3\n";
+    debug_text(com2_line, sizeof(com2_line) - 1);
     (void)zero_syscall6(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
 }

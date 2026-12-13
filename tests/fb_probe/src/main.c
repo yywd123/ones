@@ -37,6 +37,10 @@
 #include <zero/experimental/wait.h>
 #include <zero/runtime.h>
 
+#include "serial.h"
+
+static ones_serial_t g_log;
+
 #include "bundle_member.h"
 #include "elf_loader.h"
 #include "controller.h"
@@ -159,7 +163,7 @@ static __attribute__((noreturn)) void fail(uint64_t status)
 /* 失败/成功都带一行可解码的事实：串口 ring 里能看到实际数字。 */
 static void emit(const char *text, uint64_t bytes)
 {
-    (void)invoke(SYSCALL_DEBUG_WRITE, (uint64_t)text, bytes, 0, 0, 0, 0);
+    ones_serial_write(&g_log, text, bytes);
 }
 
 static char *append_text(char *out, const char *text)
@@ -588,6 +592,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
     if (pio_space < 0)
         fail(110);
+    if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
+        fail(0x7f0);   /* 日志通道拿不到就是测试设施坏了，别静默 */
     long dispi_grant = create_grant(pio_space,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, DISPI_PORT,
         DISPI_GRANT_BYTES,
@@ -937,10 +943,12 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)dispi_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)mmio_space, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(197);
 
+    /* 上面刚把 PIO 根空间 RELEASE 掉做撤销判据，日志授权跟着失效了：重开一份。 */
+    if (ones_serial_reacquire(&g_log) != 0)
+        fail(0x7f1);
     /* 一行事实：mode / bar / 坐标 / 帧数，串口 ring 解码后可核对。 */
     char line[192];
     char *cursor = append_text(line, "ones fb-panel: mode=");
@@ -973,6 +981,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     cursor = append_hex(cursor, panel.dropped, 2);
     cursor = append_text(cursor, "\n");
     emit(line, (uint64_t)(cursor - line));
+    /* PIO 空间留到这句话之后：COM2 的写授权是从它派生的。 */
+    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0);
 
     (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();

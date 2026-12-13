@@ -25,6 +25,11 @@
 #include <zero/experimental/wait.h>
 #include <zero/runtime.h>
 
+#include "serial.h"
+
+/* 日志走 COM2：自己派生一段 PIO 授权，不再借 DEBUG_WRITE。 */
+static ones_serial_t g_log;
+
 #include <uacpi/resources.h>
 
 #include "bundle_member.h"
@@ -334,6 +339,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
     if (pio_space < 0)
         fail(102, 0);
+    if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
+        fail(0x7f0, 0);   /* 日志通道拿不到就是测试设施坏了，别静默 */
     long data_grant = create_grant(pio_space,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, PS2_DATA_PORT, 1,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK);
@@ -568,15 +575,18 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)status_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pointer_irq_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0)
         || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
         fail(128, 0);
 
+    /* 上面刚把 PIO 根空间 RELEASE 掉做撤销判据，日志授权跟着失效了：重开一份。 */
+    if (ones_serial_reacquire(&g_log) != 0)
+        fail(0x7f1, 0);
     static const char message[] =
         "ones: PS/2 keyboard + pointer over resource grants; both IRQ leaves "
         "delivered press+release and pointer movement\n";
-    (void)invoke(SYSCALL_DEBUG_WRITE, (uint64_t)message,
-        sizeof(message) - 1, 0, 0, 0, 0);
+    ones_serial_write(&g_log, message, sizeof(message) - 1);
+    /* PIO 空间留到这句话之后：COM2 的写授权是从它派生的。 */
+    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0);
     (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
 }

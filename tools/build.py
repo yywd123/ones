@@ -235,6 +235,12 @@ def main():
                 if args.bad_registration_probe:
                     flags += ["-DONES_BAD_REGISTRATION_PROBE=1"]
 
+    # 用 COM2 打日志的程序：serial.c 是它们的公共实现，没被别的分支加过就补上。
+    serial_source = ROOT / "runtime/src/serial.c"
+    if args.program in ("firmware-probe", "ps2-probe", "module-probe", "fb-probe",
+                        "panel") and serial_source not in sources:
+        sources.append(serial_source)
+
     children = []
     if child_sources:
         children.append({"name": "child", "sources": child_sources,

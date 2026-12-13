@@ -18,6 +18,10 @@
 #include <zero/experimental/wait.h>
 #include <zero/runtime.h>
 
+#include "serial.h"
+
+static ones_serial_t g_log;
+
 #include "bundle_member.h"
 #include "elf_loader.h"
 
@@ -176,6 +180,8 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
     if (pio_space < 0)
         fail(210, 0);
+    if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
+        fail(0x7f0);   /* 日志通道拿不到就是测试设施坏了，别静默 */
     long dispi_grant = create_grant(pio_space,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, DISPI_PORT,
         DISPI_GRANT_BYTES, ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK);
@@ -202,8 +208,7 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
     if (xres < 320 || xres > 4096 || yres < 200 || yres > 2304
             || bits != 32 || enabled < 0 || (enabled & 1) == 0)
         fail(213, 0);
-    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)dispi_grant, 0, 0, 0, 0, 0)
-            || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0))
+    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)dispi_grant, 0, 0, 0, 0, 0))
         fail(214, 0);
 
     /* MMIO：只申请真正要写的那一段显存。 */
@@ -352,8 +357,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 
     static const char message[] =
         "ones: third-party terminal rendered in ring 3 and blitted to the framebuffer\\n";
-    (void)invoke(SYSCALL_DEBUG_WRITE, (uint64_t)message, sizeof(message) - 1,
-                 0, 0, 0, 0);
+    ones_serial_write(&g_log, message, sizeof(message) - 1);
     (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
     __builtin_trap();
 }
