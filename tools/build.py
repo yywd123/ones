@@ -58,7 +58,7 @@ def main():
     parser.add_argument("--cc", default="gcc")
     parser.add_argument("--panel-live", action="store_true",
                         help="panel 常驻不自动退出（手动看效果时用）")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "device-probe", "uacpi", "firmware-probe", "publish-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel"), default="initial")
     parser.add_argument("--module-lib", type=Path,
                         help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
     parser.add_argument("--bad-expectation", action="store_true")
@@ -127,12 +127,8 @@ def main():
     # 本程序显式声明的仓内私有头（不是 ABI 输入，也不是任意 tests/ 头）：
     # probe 的 boot 布局需要 main 与 guest 共用一份定义。
     declared_private = []
-    if args.program == "device-probe":
-        sources[2] = ROOT / "tests/device_probe/src/main.c"
-    elif args.program == "firmware-probe":
+    if args.program == "firmware-probe":
         sources[2] = ROOT / "tests/firmware_probe/src/main.c"
-    elif args.program == "publish-probe":
-        sources[2] = ROOT / "tests/publish_probe/src/main.c"
     elif args.program == "ps2-probe":
         sources[2] = ROOT / "tests/ps2_probe/src/main.c"
         # child 直接复用生产控制器状态机与 PIO capability 适配层。

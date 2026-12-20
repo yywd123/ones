@@ -9,15 +9,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class ChildBuildTests(unittest.TestCase):
-    def test_device_probe_build(self):
-        packer = json.loads((ROOT / 'out/build/manifest.json').read_text())['packer']['path']
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([sys.executable, str(ROOT / 'tools/build.py'),
-                '--abi', str(ROOT / 'out/abi-device'), '--packer', packer,
-                '--output', directory, '--program', 'device-probe'], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads((Path(directory)/'manifest.json').read_text())['program'], 'device-probe')
-
     def test_bad_rights_fixture_build(self):
         packer = json.loads((ROOT / 'out/build/manifest.json').read_text())['packer']['path']
         with tempfile.TemporaryDirectory() as directory:
