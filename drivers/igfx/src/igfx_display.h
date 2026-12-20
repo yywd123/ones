@@ -16,6 +16,7 @@ typedef struct igfx_display {
     uint32_t stride;
     uint32_t pitch;
     uint32_t tiled;
+    uint32_t plane_ctl;
     uint64_t fb_size;
     uint64_t surface_a;
     uint64_t surface_b;
@@ -26,5 +27,6 @@ typedef struct igfx_display {
 int igfx_display_open(const igfx_pci_device_t *gpu, igfx_display_t *out);
 void igfx_display_close(igfx_display_t *display);
 void igfx_display_fill(igfx_display_t *display, uint64_t surface, uint32_t color);
+void igfx_display_program_plane(igfx_display_t *display, uint64_t surface);
 void igfx_display_flip(igfx_display_t *display, uint64_t surface);
 uint32_t igfx_display_surflive(const igfx_display_t *display);

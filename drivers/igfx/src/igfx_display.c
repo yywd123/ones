@@ -76,6 +76,7 @@ int igfx_display_open(const igfx_pci_device_t *gpu, igfx_display_t *out)
     out->stride = plane_stride;
     out->pitch = plane_stride * 64u;
     out->tiled = (plane_ctl >> 10u) & 7u;
+    out->plane_ctl = plane_ctl;
     if (out->tiled != 0u || out->width < 64u || out->width > 8192u
             || out->height < 64u || out->height > 8192u
             || out->pitch < out->width * 4u)
@@ -133,6 +134,23 @@ void igfx_display_fill(igfx_display_t *display, uint64_t surface,
         for (uint32_t x = 0; x < display->width; x++)
             row[x] = color;
     }
+}
+
+void igfx_display_program_plane(igfx_display_t *display, uint64_t surface)
+{
+    igfx_mmio_write32(&display->mmio, IGFX_DISPLAY_PLANE_CTL,
+        display->plane_ctl & ~UINT32_C(0x80000000));
+    igfx_mmio_write32(&display->mmio, IGFX_DISPLAY_PLANE_STRIDE,
+        display->stride);
+    igfx_mmio_write32(&display->mmio, 0x7018cu, 0u); /* PLANE_POS */
+    igfx_mmio_write32(&display->mmio, IGFX_DISPLAY_PLANE_SIZE,
+        ((display->height - 1u) << 16) | (display->width - 1u));
+    igfx_mmio_write32(&display->mmio, IGFX_DISPLAY_PLANE_SURF,
+        (uint32_t)surface);
+    igfx_mmio_write32(&display->mmio, 0x6001cu, /* PIPE_SRC_A */
+        ((display->width - 1u) << 16) | (display->height - 1u));
+    igfx_mmio_write32(&display->mmio, IGFX_DISPLAY_PLANE_CTL,
+        display->plane_ctl);
 }
 
 void igfx_display_flip(igfx_display_t *display, uint64_t surface)

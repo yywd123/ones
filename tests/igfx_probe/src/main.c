@@ -557,6 +557,22 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     }
     igfx_display_fill(&display, display.surface_a, UINT32_C(0x0000ff00));
     igfx_display_fill(&display, display.surface_b, UINT32_C(0x000000ff));
+    igfx_display_program_plane(&display, display.surface_b);
+    for (volatile uint32_t spin = 0; spin < 30000000u; spin++)
+        __asm__ volatile("");
+    log_text("probe: plane program surf=0x");
+    log_hex(display.surface_b, 8);
+    log_text(" ctl=0x");
+    log_hex(igfx_mmio_read32(&mmio, 0x70180u), 8);
+    log_text(" size=0x");
+    log_hex(igfx_mmio_read32(&mmio, 0x70190u), 8);
+    log_text(" stride=0x");
+    log_hex(igfx_mmio_read32(&mmio, 0x70188u), 8);
+    log_text(" src=0x");
+    log_hex(igfx_mmio_read32(&mmio, 0x6001cu), 8);
+    log_text(" live=0x");
+    log_hex(igfx_display_surflive(&display), 8);
+    log_char('\n');
     log_text("probe: db write A=0x");
     log_hex(igfx_mmio_read32(&fb, 0), 8);
     log_text(" B=0x");
