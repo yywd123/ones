@@ -126,13 +126,28 @@ void igfx_display_close(igfx_display_t *display)
 void igfx_display_fill(igfx_display_t *display, uint64_t surface,
         uint32_t color)
 {
+    igfx_display_fill_rect(display, surface, 0u, 0u,
+        display->width, display->height, color);
+}
+
+void igfx_display_fill_rect(igfx_display_t *display, uint64_t surface,
+        uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+        uint32_t color)
+{
+    if (x >= display->width || y >= display->height)
+        return;
+    if (width > display->width - x)
+        width = display->width - x;
+    if (height > display->height - y)
+        height = display->height - y;
     volatile uint32_t *base =
-        (volatile uint32_t *)(display->fb.base + surface);
+        (volatile uint32_t *)(display->fb.base + surface)
+        + (uint64_t)y * (display->pitch / 4u) + x;
     uint32_t row_words = display->pitch / 4u;
-    for (uint32_t y = 0; y < display->height; y++) {
-        volatile uint32_t *row = base + (uint64_t)y * row_words;
-        for (uint32_t x = 0; x < display->width; x++)
-            row[x] = color;
+    for (uint32_t row = 0; row < height; row++) {
+        volatile uint32_t *line = base + (uint64_t)row * row_words;
+        for (uint32_t column = 0; column < width; column++)
+            line[column] = color;
     }
 }
 

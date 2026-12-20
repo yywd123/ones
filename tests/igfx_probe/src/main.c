@@ -556,7 +556,16 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         process_exit(0);
     }
     igfx_display_fill(&display, display.surface_a, UINT32_C(0x0000ff00));
-    igfx_display_fill(&display, display.surface_b, UINT32_C(0x000000ff));
+    static const uint32_t bars[8] = {
+        0x00ffffffu, 0x0000ffffu, 0x00ff00ffu, 0x00ff0000u,
+        0x000000ffu, 0x0000ff00u, 0x00ffff00u, 0x00000000u,
+    };
+    for (uint32_t i = 0; i < 8u; i++) {
+        uint32_t x0 = (fb_width * i) / 8u;
+        uint32_t x1 = (fb_width * (i + 1u)) / 8u;
+        igfx_display_fill_rect(&display, display.surface_b, x0, 0u,
+            x1 - x0, fb_height, bars[i]);
+    }
     igfx_display_program_plane(&display, display.surface_b);
     for (volatile uint32_t spin = 0; spin < 30000000u; spin++)
         __asm__ volatile("");
@@ -625,6 +634,14 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     for (volatile uint32_t spin = 0; spin < 30000000u; spin++)
         __asm__ volatile("");
     log_text("probe: gtt alias live=0x");
+    log_hex(igfx_display_surflive(&display), 8);
+    log_char('\n');
+    igfx_display_flip(&display, display.surface_b);
+    for (volatile uint32_t spin = 0; spin < 30000000u; spin++)
+        __asm__ volatile("");
+    log_text("probe: final surf=0x");
+    log_hex(display.surface_b, 8);
+    log_text(" live=0x");
     log_hex(igfx_display_surflive(&display), 8);
     log_char('\n');
     log_text("probe: gtt-alias-done\n");
