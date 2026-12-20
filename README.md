@@ -36,4 +36,23 @@ python3 tools/build.py --abi out/abi-initial --packer ../zero/scripts/pack-root-
 
 联合 smoke 需要先由 Zero Scaffold 生成一次 `build-inputs`，再传入该目录和 OVMF。命令与证据见 `PLAN.md`；输出只写入 `out/`。
 
+交互跑 panel（看一眼 os-terminal）
+
+```sh
+python3 tools/run.py                    # 默认 panel：1280x800 全屏终端，常驻
+python3 tools/run.py --kernel-rebuild   # zero 改了内核代码才需要（约 3~5 分钟）
+python3 tools/run.py --accel tcg        # 没有 /dev/kvm 时自动回退，也可显式指定
+```
+
+`tools/run.py` 的内核不是“随便拿最新一个 build-inputs”：它从
+`../zero/output/scaffold-results/debug/*/build-inputs` 里挑最新的、manifest 里变体为
+`*-external-root` 或 `*-vtd-deny-all` 且不是 `-smoke-iN` / `-root-template` 的 production lane
+（读 manifest 的 `kernel_closure.artifacts.efi.path`）。production 内核已改为 LoadFile2 外部
+Root Bundle，不读 SFS；integration lane（`QEMU_INTEGRATION_TEST=1`，找 `\EFI\ZERO\TEST.MF`）
+不能配 ones。挑不到时会自动跑 `scaffold debug production-unisolated-smoke` 重新产出一个。
+
+ESP 布局：`out/run/esp/efi/boot/bootx64.efi` 是 Zero 的 pxe_provider 替身，
+`out/run/esp/ZERO.EFI` 是内核，`out/run/esp/ROOT.BND` 是 ones 的 bundle；
+串口日志 `out/run/serial.log`、COM2 日志 `out/run/com2.log`。
+
 ones 目前仍处于实验阶段，不承诺跨 Zero 提交或跨版本兼容。ABI 身份由 Zero 的契约文档拥有；snapshot manifest 只绑定本次构建输入。

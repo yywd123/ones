@@ -15,6 +15,7 @@
 所以它在窗口里不会自己退出；要 headless 截图仍然用 tools/smoke.py。
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -33,10 +34,39 @@ def python(script, *args):
     return [sys.executable, str(script), *args]
 
 
+def kernel_variant(found):
+    """返回可用于 ones 的 production 变体名；不可用返回 None。
+
+    production 已改为外部 Root Bundle（LoadFile2），EFI 里不再带 SFS 路径，
+    所以按 manifest 的 kernel_closure 变体挑选：
+      - `*-external-root`（TRUSTED_UNISOLATED）或 `*-vtd-deny-all` 均可；
+      - `-smoke-iN` 是故意注入故障的，`-root-template` 模板 root 不配 ones，
+        integration lane 走 TEST.MF/RING3.BIN，也不能配。
+    """
+    try:
+        manifest = json.loads((found / "manifest.json").read_text())
+        efi = manifest["kernel_closure"]["artifacts"]["efi"]["path"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    variant = efi.split("/")[-2]          # output/obj/<mode>/<variant>/zero.efi
+    if any(tag in variant for tag in ("-smoke-i", "-qemu-integration", "-root-template")):
+        return None
+    if "-external-root" in variant or "-vtd-deny-all" in variant:
+        return variant
+    return None
+
+
+def kernel_is_usable(found):
+    return kernel_variant(found) is not None and (found / "efi").is_file()
+
+
 def newest_kernel_inputs():
     base = ZERO / "output" / "scaffold-results" / "debug"
     candidates = sorted(base.glob("*/build-inputs")) if base.is_dir() else []
-    return candidates[-1] if candidates else None
+    for found in reversed(candidates):
+        if kernel_is_usable(found):
+            return found
+    return None
 
 
 def kernel_inputs(rebuild):
@@ -44,14 +74,22 @@ def kernel_inputs(rebuild):
         found = newest_kernel_inputs()
         if found and (found / "efi").exists():
             return found
-        print("没有可用的内核 build-inputs，先构建（约 3~5 分钟）")
-    print("+ scaffold debug production-vtd-deny-all-smoke")
-    subprocess.run([str(ZERO / "scaffold"), "debug", "production-vtd-deny-all-smoke",
+        print("没有可用的内核 build-inputs（要带 external-root 或 vtd-deny-all 的"
+              " production lane），先构建（约 3~5 分钟）")
+    print("+ scaffold debug production-unisolated-smoke")
+    subprocess.run([str(ZERO / "scaffold"), "debug", "production-unisolated-smoke",
                     "--output", "on-failure"], cwd=ZERO)
     found = newest_kernel_inputs()
     if not found:
-        sys.exit("内核构建没有产出 build-inputs")
+        sys.exit("内核构建没有产出可用的 build-inputs（没有 external-root/vtd-deny-all 的 production efi）")
     return found
+
+
+def build_pxe_provider():
+    """Zero 的 production 内核只走 LoadFile2；QEMU 里由官方 pxe_provider 替身递 bundle。"""
+    sys.path.insert(0, str(ZERO / "tools" / "scaffold"))
+    import production_runner
+    return production_runner.build_pxe_provider(OUT / "pxe-provider")
 
 
 def choose_accel(request):
@@ -124,9 +162,10 @@ def main():
     if esp.exists():
         shutil.rmtree(esp)
     (esp / "efi" / "boot").mkdir(parents=True)
-    (esp / "efi" / "zero").mkdir(parents=True)
-    shutil.copyfile(kernel / "efi", esp / "efi" / "boot" / "bootx64.efi")
-    shutil.copyfile(build / "root.bnd", esp / "efi" / "zero" / "root.bnd")
+    # production 内核不读 SFS：BOOTX64.EFI 是 pxe_provider 替身，经 LoadFile2 递 ROOT.BND。
+    shutil.copyfile(build_pxe_provider(), esp / "efi" / "boot" / "bootx64.efi")
+    shutil.copyfile(kernel / "efi", esp / "ZERO.EFI")
+    shutil.copyfile(build / "root.bnd", esp / "ROOT.BND")
 
     serial = OUT / "serial.log"
     com2 = OUT / "com2.log"
@@ -134,13 +173,17 @@ def main():
         if path.exists():
             path.unlink()
 
+    variant = kernel_variant(kernel)
     qemu = [
         "qemu-system-x86_64",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={FIRMWARE}",
         "-drive", f"file=fat:rw:{esp},format=raw",
         "-machine", f"q35,accel={accel}", "-cpu", cpu, "-smp", "1",
         "-vga", "std", "-net", "none", "-m", "512",
-        "-device", "intel-iommu,aw-bits=39,intremap=off,caching-mode=off,device-iotlb=off",
+    ]
+    if variant and "-vtd-deny-all" in variant:
+        qemu += ["-device", "intel-iommu,aw-bits=39,intremap=off,caching-mode=off,device-iotlb=off"]
+    qemu += [
         "-display", args.display,
         "-chardev", f"file,id=serial0,path={serial}",
         "-serial", "chardev:serial0",
@@ -150,12 +193,13 @@ def main():
     ]
     print("""
 加速：%s（-cpu %s）
+内核：%s
 起 QEMU：鼠标悬停在窗口上就会 grab（PS/2 是相对坐标，不 grab 时指针到窗口边缘
 就收不到位移）；Ctrl+Alt+G 可手动切换 grab。
   Ctrl+C 结束。
   串口日志: %s
   COM2 日志: %s
-""" % (accel, cpu, serial, com2))
+""" % (accel, cpu, kernel, serial, com2))
     print("+", " ".join(qemu))
     try:
         subprocess.run(qemu)
