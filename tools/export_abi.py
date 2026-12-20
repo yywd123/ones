@@ -9,7 +9,7 @@ import subprocess
 PROCESS_HEADERS = ("zero/experimental/clock.h", "zero/experimental/execution.h",
     "zero/abi.h", "zero/experimental/construction.h", "zero/experimental/memory_object.h",
     "zero/experimental/capability.h", "zero/experimental/wait.h")
-FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/runtime.h", "zero/experimental/debug.h",
+FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/runtime.h",
     "zero/experimental/firmware_window.h")
 HEADERS = FIRMWARE_HEADERS
 IPC_HEADERS = PROCESS_HEADERS + ("zero/experimental/endpoint.h",)
@@ -17,7 +17,7 @@ DEVICE_HEADERS = PROCESS_HEADERS + ("zero/experimental/device.h",
     "zero/experimental/endpoint.h",
     "zero/experimental/firmware_window.h", "zero/experimental/pci_window.h",
     "zero/experimental/resource_grant.h",
-    "zero/runtime.h", "zero/experimental/debug.h")
+    "zero/runtime.h")
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -34,6 +34,13 @@ def main():
         parser.error("export destination must not exist; select a new snapshot directory")
     headers = {"initial": HEADERS, "process": PROCESS_HEADERS, "ipc": IPC_HEADERS,
         "device": DEVICE_HEADERS, "firmware": FIRMWARE_HEADERS}[args.consumer]
+    missing = [name for name in headers if not (zero / "include" / name).is_file()]
+    if missing:
+        # zero 退役公开头时，这份清单必须同步；否则只有跑 run.py 才会撞上裸的 FileNotFoundError。
+        raise SystemExit(
+            f"ABI snapshot for consumer '{args.consumer}' lists headers zero no longer has: "
+            + ", ".join(missing)
+            + " (update tools/export_abi.py, or restore the header in zero)")
     payloads = {name: (zero / "include" / name).read_bytes() for name in headers}
     for name, data in payloads.items():
         import re

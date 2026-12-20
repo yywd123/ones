@@ -379,7 +379,6 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_WAIT
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
-        .audit_cookie = 0x50414e454cULL,
     };
     long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
                           (uint64_t)&create, 0, 0, 0, 0, 0);

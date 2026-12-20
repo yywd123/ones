@@ -181,7 +181,7 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
     if (pio_space < 0)
         fail(210, 0);
     if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
-        fail(0x7f0);   /* 日志通道拿不到就是测试设施坏了，别静默 */
+        fail(0x7f0, 0);   /* 日志通道拿不到就是测试设施坏了，别静默 */
     long dispi_grant = create_grant(pio_space,
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, DISPI_PORT,
         DISPI_GRANT_BYTES, ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK);
@@ -275,7 +275,6 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_WAIT
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
-        .audit_cookie = 0x4d4f44554c45ULL,
     };
     long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
                           (uint64_t)&create, 0, 0, 0, 0, 0);

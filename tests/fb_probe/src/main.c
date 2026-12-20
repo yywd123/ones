@@ -63,7 +63,6 @@ static ones_bundle_member_t child_member;
 #define PARENT_CODE_VA UINT64_C(0x7b00000)
 #define PARENT_BOOT_VA UINT64_C(0x7c00000)
 #define CHILD_STACK_BYTES (2 * ZERO_PAGE_SIZE)
-#define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e455346424355) /* "ONESFBCU" */
 
 /* Bochs VGA 的 VRAM 是 16 MiB；申请范围超过它就是模式事实读错了。 */
 #define FB_BAR_BYTES UINT64_C(0x1000000)
@@ -420,7 +419,6 @@ static long create_stats_reader(uint64_t quota_domain, uint64_t *out_identity)
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE
             | CAP_RIGHT_CLOSE,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
-        .audit_cookie = CHILD_AUDIT_COOKIE,
     };
     long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
         (uint64_t)&create, 0, 0, 0, 0, 0);
@@ -512,8 +510,7 @@ static uint64_t wait_stats_reader(long process, uint64_t identity)
         || wait.exit_record.record_size != sizeof(wait.exit_record)
         || wait.exit_record.reason
             != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
-        || wait.exit_record.process_identity != identity
-        || wait.exit_record.audit_cookie != CHILD_AUDIT_COOKIE)
+        || wait.exit_record.process_identity != identity)
         fail(201);
     return (uint64_t)wait.exit_record.status;
 }

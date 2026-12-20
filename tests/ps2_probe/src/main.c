@@ -54,8 +54,6 @@ static ones_serial_t g_log;
 #define PS2_IRQ UINT64_C(1)
 #define PS2_POINTER_IRQ UINT64_C(12)
 
-#define CHILD_AUDIT_COOKIE UINT64_C(0x4f4e455350533249)
-#define CLIENT_AUDIT_COOKIE UINT64_C(0x4f4e45535053324a)
 /* 事件通道容量：事件按 24 字节 inline 记录传输。 */
 #define EVENT_QUEUE_DEPTH 16
 
@@ -207,7 +205,7 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
 }
 
 /* 等一个 guest 进程退出并核对它确实是那个进程；返回它的退出状态。 */
-static uint64_t wait_child_exit(long child, uint64_t identity, uint64_t cookie,
+static uint64_t wait_child_exit(long child, uint64_t identity,
                                 uint64_t fail_base)
 {
     long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
@@ -225,14 +223,13 @@ static uint64_t wait_child_exit(long child, uint64_t identity, uint64_t cookie,
             != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_RECORD_VERSION
         || wait.exit_record.reason
             != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
-        || wait.exit_record.process_identity != identity
-        || wait.exit_record.audit_cookie != cookie)
+        || wait.exit_record.process_identity != identity)
         fail(fail_base + 1, child);
     return (uint64_t)wait.exit_record.status;
 }
 
 static long create_process(uint64_t quota_domain, uint64_t rights,
-                           uint64_t audit_cookie, uint64_t *out_identity)
+                           uint64_t *out_identity)
 {
     zero_experimental_construction_process_create_descriptor_t create = {
         .size = sizeof(create),
@@ -240,7 +237,6 @@ static long create_process(uint64_t quota_domain, uint64_t rights,
         .quota_domain = quota_domain,
         .rights = rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
-        .audit_cookie = audit_cookie,
     };
     long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
         (uint64_t)&create, 0, 0, 0, 0, 0);
@@ -410,7 +406,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         | CAP_RIGHT_CLOSE;
     uint64_t child_identity = 0, client_identity = 0;
     long child = create_process(facts.root_quota_domain, process_rights,
-        CHILD_AUDIT_COOKIE, &child_identity);
+        &child_identity);
     if (child < 0)
         fail(110, 0);
 
@@ -467,7 +463,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(150, child);
 
     long client = create_process(facts.root_quota_domain, process_rights,
-        CLIENT_AUDIT_COOKIE, &client_identity);
+        &client_identity);
     if (client < 0)
         fail(151, child);
 
@@ -538,8 +534,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * 76 = 有指针事件但位移恒为 0。
      * 60/65 与 82/83 是两侧各自的失败：键盘侧没投递/没配出按键，指针侧没投递/没移动。
      */
-    uint64_t driver_status = wait_child_exit(child, child_identity,
-        CHILD_AUDIT_COOKIE, 180);
+    uint64_t driver_status = wait_child_exit(child, child_identity, 180);
     if (driver_status != 0)
         fail(driver_status, child);
 
@@ -550,8 +545,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SHUTDOWN, endpoint,
             ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND, 0, 0, 0, 0))
         fail(126, child);
-    uint64_t client_status = wait_child_exit(client, client_identity,
-        CLIENT_AUDIT_COOKIE, 182);
+    uint64_t client_status = wait_child_exit(client, client_identity, 182);
     if (client_status != 0)
         fail(client_status, client);
 

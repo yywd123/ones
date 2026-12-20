@@ -61,7 +61,6 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
                 | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_WAIT
                 | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE | CAP_RIGHT_CLOSE,
             .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
-            .audit_cookie = UINT64_C(0x4f4e455350524f42) + trial,
         };
         long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
             (uint64_t)&create, 0, 0, 0);
@@ -212,8 +211,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             || wait.exit_record.record_size != sizeof(wait.exit_record)
             || wait.exit_record.record_version != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_RECORD_VERSION
             || wait.exit_record.reason != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
-            || !wait.exit_record.process_identity || !wait.exit_record.winning_thread_identity
-            || wait.exit_record.audit_cookie != create.audit_cookie) fail(108, process);
+            || !wait.exit_record.process_identity || !wait.exit_record.winning_thread_identity)
+            fail(108, process);
         long expected = trial ? 7 : 0;
 #ifdef ONES_PEER_DEATH_WAITER
         expected = 0;
