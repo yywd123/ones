@@ -58,7 +58,7 @@ def main():
     parser.add_argument("--cc", default="gcc")
     parser.add_argument("--panel-live", action="store_true",
                         help="panel 常驻不自动退出（手动看效果时用）")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel"), default="initial")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel", "igfx-probe"), default="initial")
     parser.add_argument("--module-lib", type=Path,
                         help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
     parser.add_argument("--bad-expectation", action="store_true")
@@ -187,6 +187,16 @@ def main():
             "extra": [ROOT / "runtime/src/syscall.c",
                 ROOT / "runtime/src/alloc.c", args.module_lib.resolve()],
         }]
+    elif args.program == "igfx-probe":
+        # 原生 Intel iGPU probe：PCI/OpRegion/VBT，接管 firmware plane A 做 BAR2/GTT/flip 验证。
+        sources[2] = ROOT / "tests/igfx_probe/src/main.c"
+        sources += [ROOT / "drivers/igfx/src/igfx_pci.c",
+            ROOT / "drivers/igfx/src/igfx_mmio.c",
+            ROOT / "drivers/igfx/src/igfx_opregion.c",
+            ROOT / "drivers/igfx/src/igfx_vbt.c",
+            ROOT / "drivers/igfx/src/igfx_display.c"]
+        flags += ["-I" + str(ROOT / "drivers/igfx/src"),
+                  "-I" + str(ROOT / "runtime/src")]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
         # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。
@@ -234,7 +244,7 @@ def main():
     # 用 COM2 打日志的程序：serial.c 是它们的公共实现，没被别的分支加过就补上。
     serial_source = ROOT / "runtime/src/serial.c"
     if args.program in ("firmware-probe", "ps2-probe", "module-probe", "fb-probe",
-                        "panel") and serial_source not in sources:
+                        "panel", "igfx-probe") and serial_source not in sources:
         sources.append(serial_source)
 
     children = []
