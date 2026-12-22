@@ -26,7 +26,8 @@ int igfx_pci_find_display(volatile uint32_t *ecam, uint8_t bus,
     if (!ecam || !out)
         return -1;
 
-    /* Gen9 家族 ID 表来自 zero 历史里的 igfx_gen9（f236c67^:src/drv/igfx/gen9/gen9.c）。
+    /* 与 IDA 中 IgfxGopDriverBindingSupported 的 device_ids（0xCADA2218，40 项）
+     * 逐项一致；zero 历史 igfx_gen9（f236c67^:src/drv/igfx/gen9/gen9.c）同一份表。
      * 不按 vendor+class 兜底：未验证的代数必须 fail closed，寄存器语义不能假装通用。 */
     static const uint16_t gen9_ids[] = {
         0x1902u, 0x1906u, 0x190bu, 0x190eu, 0x1912u, 0x1913u, 0x1916u,
