@@ -1,5 +1,7 @@
 #include "igfx_pci.h"
 
+#include <stddef.h>
+
 static uint32_t pci_read32(volatile uint32_t *ecam, uint8_t bus, uint8_t device,
         uint8_t function, uint16_t offset)
 {
@@ -24,6 +26,17 @@ int igfx_pci_find_display(volatile uint32_t *ecam, uint8_t bus,
     if (!ecam || !out)
         return -1;
 
+    /* Gen9 家族 ID 表来自 zero 历史里的 igfx_gen9（f236c67^:src/drv/igfx/gen9/gen9.c）。
+     * 不按 vendor+class 兜底：未验证的代数必须 fail closed，寄存器语义不能假装通用。 */
+    static const uint16_t gen9_ids[] = {
+        0x1902u, 0x1906u, 0x190bu, 0x190eu, 0x1912u, 0x1913u, 0x1916u,
+        0x191bu, 0x191du, 0x191eu, 0x1921u, 0x1923u, 0x1926u, 0x1927u,
+        0x192bu, 0x192du, 0x1932u, 0x193au, 0x193bu, 0x193du,
+        0x5902u, 0x5906u, 0x5908u, 0x590au, 0x590bu, 0x590eu, 0x5912u,
+        0x5913u, 0x5915u, 0x5916u, 0x5917u, 0x591au, 0x591bu, 0x591du,
+        0x591eu, 0x5921u, 0x5923u, 0x5926u, 0x5927u, 0x593bu,
+    };
+
     for (uint8_t device = 0; device < 32; device++) {
         for (uint8_t function = 0; function < 8; function++) {
             uint32_t id = pci_read32(ecam, bus, device, function, 0);
@@ -34,6 +47,16 @@ int igfx_pci_find_display(volatile uint32_t *ecam, uint8_t bus,
             uint8_t class_code = (uint8_t)(class_rev >> 24);
             if (vendor != IGFX_PCI_VENDOR_INTEL
                     || class_code != IGFX_PCI_CLASS_DISPLAY)
+                continue;
+            uint16_t device_id = (uint16_t)(id >> 16);
+            int supported = 0;
+            for (size_t i = 0; i < sizeof(gen9_ids) / sizeof(gen9_ids[0]); i++) {
+                if (gen9_ids[i] == device_id) {
+                    supported = 1;
+                    break;
+                }
+            }
+            if (!supported)
                 continue;
 
             uint32_t bar0_low = pci_read32(ecam, bus, device, function,
