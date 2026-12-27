@@ -58,6 +58,22 @@ def main():
     parser.add_argument("--cc", default="gcc")
     parser.add_argument("--panel-live", action="store_true",
                         help="panel 常驻不自动退出（手动看效果时用）")
+    parser.add_argument("--igfx-modeset-replay", action="store_true",
+                        help="igfx-probe: firmware 同模式 replay 测试（先关 plane，重写 timing/trans/DDI）")
+    parser.add_argument("--igfx-modeset-change", action="store_true",
+                        help="igfx-probe: replay 后切换模式测试 PLL/timing/plane 更新")
+    parser.add_argument("--igfx-modeset-change-1024", action="store_true",
+                        help="igfx-probe: 模式切换目标改为 1024x768@60（默认 1280x720）")
+    parser.add_argument("--igfx-modeset-sequence", action="store_true",
+                        help="igfx-probe: 跳过 flip/GTT/replay，按 720p→1024x768→1080p 连续切模式，每步等串口")
+    parser.add_argument("--igfx-modeset-edid", action="store_true",
+                        help="igfx-probe: 读 GMBUS EDID、解析 DTD，用 EDID 的 1280x720 timing 切模式并等串口")
+    parser.add_argument("--igfx-modeset-edid-interactive", action="store_true",
+                        help="igfx-probe: 读 EDID 后进入交互模式，串口 Up/Down 切换分辨率，q 退出")
+    parser.add_argument("--igfx-flip-events", action="store_true",
+                        help="igfx-probe: 自有 surface/GTT 分配 + 轮询式 vblank/flip 完成事件测试")
+    parser.add_argument("--igfx-serial-next", action="store_true",
+                        help="igfx-probe: 每步结果打到串口后等待一个字节再继续下一项")
     parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel", "igfx-probe"), default="initial")
     parser.add_argument("--module-lib", type=Path,
                         help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
@@ -190,13 +206,35 @@ def main():
     elif args.program == "igfx-probe":
         # 原生 Intel iGPU probe：PCI/OpRegion/VBT，接管 firmware plane A 做 BAR2/GTT/flip 验证。
         sources[2] = ROOT / "tests/igfx_probe/src/main.c"
-        sources += [ROOT / "drivers/igfx/src/igfx_pci.c",
+        sources += [ROOT / "drivers/igfx/src/gen9/igfx_gen9_pci.c",
             ROOT / "drivers/igfx/src/igfx_mmio.c",
-            ROOT / "drivers/igfx/src/igfx_opregion.c",
-            ROOT / "drivers/igfx/src/igfx_vbt.c",
-            ROOT / "drivers/igfx/src/igfx_display.c"]
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_opregion.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_vbt.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_display.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_modeset.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_edid.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_surface.c"]
         flags += ["-I" + str(ROOT / "drivers/igfx/src"),
+                  "-I" + str(ROOT / "drivers/igfx/src/gen9"),
                   "-I" + str(ROOT / "runtime/src")]
+        if args.igfx_modeset_replay:
+            flags += ["-DIGFX_PROBE_MODESET_REPLAY=1"]
+        if args.igfx_modeset_change:
+            flags += ["-DIGFX_PROBE_MODESET_CHANGE=1"]
+        if args.igfx_modeset_change_1024:
+            flags += ["-DIGFX_PROBE_MODESET_CHANGE_1024=1"]
+        if args.igfx_modeset_sequence:
+            flags += ["-DIGFX_PROBE_MODESET_SEQUENCE=1"]
+        if args.igfx_modeset_edid:
+            flags += ["-DIGFX_PROBE_MODESET_EDID=1"]
+        if args.igfx_modeset_edid_interactive:
+            flags += ["-DIGFX_PROBE_MODESET_EDID=1",
+                      "-DIGFX_PROBE_MODESET_EDID_INTERACTIVE=1",
+                      "-DIGFX_PROBE_SERIAL_NEXT=1"]
+        if args.igfx_flip_events:
+            flags += ["-DIGFX_PROBE_FLIP_EVENTS=1"]
+        if args.igfx_serial_next:
+            flags += ["-DIGFX_PROBE_SERIAL_NEXT=1"]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
         # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。

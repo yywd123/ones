@@ -1,4 +1,4 @@
-#include "igfx_opregion.h"
+#include "igfx_gen9_opregion.h"
 
 #include <zero/abi.h>
 #include <zero/experimental/firmware_window.h>
@@ -6,10 +6,10 @@
 #include <zero/runtime.h>
 
 #define IGFX_PAGE_SIZE 4096u
-#define IGFX_OPREGION_VA UINT64_C(0x50000000)
-#define IGFX_OPREGION_EXT_VA UINT64_C(0x52000000)
-#define IGFX_OPREGION_MAX_VBT (64u * 1024u)
-#define IGFX_OPREGION_MAX_REGIONS 64u
+#define IGFX_GEN9_OPREGION_VA UINT64_C(0x50000000)
+#define IGFX_GEN9_OPREGION_EXT_VA UINT64_C(0x52000000)
+#define IGFX_GEN9_OPREGION_MAX_VBT (64u * 1024u)
+#define IGFX_GEN9_OPREGION_MAX_REGIONS 64u
 
 typedef struct mapped_range {
     uintptr_t va;
@@ -59,8 +59,8 @@ static int map_firmware_window(uint64_t fw_handle, uint32_t fw_region_count,
     if (!fw_handle || !fw_region_count)
         return -1;
     uint32_t limit = fw_region_count;
-    if (limit > IGFX_OPREGION_MAX_REGIONS)
-        limit = IGFX_OPREGION_MAX_REGIONS;
+    if (limit > IGFX_GEN9_OPREGION_MAX_REGIONS)
+        limit = IGFX_GEN9_OPREGION_MAX_REGIONS;
 
     for (uint32_t index = 0; index < limit; index++) {
         zero_experimental_firmware_window_region_record_t record;
@@ -79,7 +79,7 @@ static int map_firmware_window(uint64_t fw_handle, uint32_t fw_region_count,
             .va = (uintptr_t)target_va,
             .physical = physical,
             .length = length,
-            .source = IGFX_OPREGION_SOURCE_FWMW,
+            .source = IGFX_GEN9_OPREGION_SOURCE_FWMW,
             .space = -1,
             .grant = -1,
         };
@@ -138,7 +138,7 @@ static int map_mmio_grant(uint64_t physical, uint64_t length,
         .va = (uintptr_t)target_va,
         .physical = physical,
         .length = length,
-        .source = IGFX_OPREGION_SOURCE_MMIO,
+        .source = IGFX_GEN9_OPREGION_SOURCE_MMIO,
         .space = space,
         .grant = grant,
     };
@@ -169,31 +169,31 @@ static int map_range(uint64_t fw_handle, uint32_t fw_region_count,
     return map_mmio_grant(page, total, target_va, out);
 }
 
-int igfx_opregion_open(uint64_t fw_handle, uint32_t fw_region_count,
-        uint64_t asls, igfx_opregion_t *out)
+int igfx_gen9_opregion_open(uint64_t fw_handle, uint32_t fw_region_count,
+        uint64_t asls, igfx_gen9_opregion_t *out)
 {
     if (!out || asls == 0)
         return -1;
 
     mapped_range_t primary;
     int mapped = map_range(fw_handle, fw_region_count, asls,
-            IGFX_OPREGION_MIN_BYTES, IGFX_OPREGION_VA, &primary);
+            IGFX_GEN9_OPREGION_MIN_BYTES, IGFX_GEN9_OPREGION_VA, &primary);
     if (mapped != 0)
         return -10 + mapped;
 
     uint64_t skip = asls - primary.physical;
     const uint8_t *base = (const uint8_t *)(primary.va + skip);
-    if (!bytes_equal(base, IGFX_OPREGION_SIGNATURE,
-            sizeof(IGFX_OPREGION_SIGNATURE) - 1))
+    if (!bytes_equal(base, IGFX_GEN9_OPREGION_SIGNATURE,
+            sizeof(IGFX_GEN9_OPREGION_SIGNATURE) - 1))
         return -2;
 
-    uint32_t size_kb = read32(base + IGFX_OPREGION_SIZE_OFFSET);
-    uint16_t version = read16(base + IGFX_OPREGION_VERSION_OFFSET);
-    uint32_t mboxes = read32(base + IGFX_OPREGION_MBOXES_OFFSET);
+    uint32_t size_kb = read32(base + IGFX_GEN9_OPREGION_SIZE_OFFSET);
+    uint16_t version = read16(base + IGFX_GEN9_OPREGION_VERSION_OFFSET);
+    uint32_t mboxes = read32(base + IGFX_GEN9_OPREGION_MBOXES_OFFSET);
     if (size_kb == 0)
         return -3;
 
-    *out = (igfx_opregion_t) {
+    *out = (igfx_gen9_opregion_t) {
         .base = (uintptr_t)base,
         .size_kb = size_kb,
         .version = version,
@@ -203,9 +203,9 @@ int igfx_opregion_open(uint64_t fw_handle, uint32_t fw_region_count,
 
     /* 先试 OpRegion 2.x 的扩展 VBT；成功才覆盖 mailbox 4。 */
     if (version >= 0x0200) {
-        uint64_t rvda = read64(base + IGFX_OPREGION_RVDA_OFFSET);
-        uint32_t rvds = read32(base + IGFX_OPREGION_RVDS_OFFSET);
-        if (rvda && rvds && rvds <= IGFX_OPREGION_MAX_VBT) {
+        uint64_t rvda = read64(base + IGFX_GEN9_OPREGION_RVDA_OFFSET);
+        uint32_t rvds = read32(base + IGFX_GEN9_OPREGION_RVDS_OFFSET);
+        if (rvda && rvds && rvds <= IGFX_GEN9_OPREGION_MAX_VBT) {
             uint64_t vbt_phys = rvda;
             int ok = 1;
             if (version != 0x0200) {
@@ -222,7 +222,7 @@ int igfx_opregion_open(uint64_t fw_handle, uint32_t fw_region_count,
             } else if (ok) {
                 mapped_range_t ext;
                 if (map_range(fw_handle, fw_region_count, vbt_phys, rvds,
-                        IGFX_OPREGION_EXT_VA, &ext) == 0)
+                        IGFX_GEN9_OPREGION_EXT_VA, &ext) == 0)
                     vbt = (const uint8_t *)(ext.va
                         + (vbt_phys - ext.physical));
             }
@@ -235,14 +235,14 @@ int igfx_opregion_open(uint64_t fw_handle, uint32_t fw_region_count,
         }
     }
 
-    uint32_t max_vbt = (mboxes & IGFX_OPREGION_MBOX_ASLE_EXT)
-        ? 0x1c00u : IGFX_OPREGION_MIN_BYTES;
-    if (max_vbt > IGFX_OPREGION_MIN_BYTES)
-        max_vbt = IGFX_OPREGION_MIN_BYTES;
-    if (max_vbt <= IGFX_OPREGION_VBT_OFFSET)
+    uint32_t max_vbt = (mboxes & IGFX_GEN9_OPREGION_MBOX_ASLE_EXT)
+        ? 0x1c00u : IGFX_GEN9_OPREGION_MIN_BYTES;
+    if (max_vbt > IGFX_GEN9_OPREGION_MIN_BYTES)
+        max_vbt = IGFX_GEN9_OPREGION_MIN_BYTES;
+    if (max_vbt <= IGFX_GEN9_OPREGION_VBT_OFFSET)
         return -4;
-    const uint8_t *vbt = base + IGFX_OPREGION_VBT_OFFSET;
-    size_t vbt_length = max_vbt - IGFX_OPREGION_VBT_OFFSET;
+    const uint8_t *vbt = base + IGFX_GEN9_OPREGION_VBT_OFFSET;
+    size_t vbt_length = max_vbt - IGFX_GEN9_OPREGION_VBT_OFFSET;
     if (!bytes_equal(vbt, "$VBT", 4))
         return -5;
 

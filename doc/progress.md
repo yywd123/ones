@@ -1144,3 +1144,50 @@ MMIO 授权把显存映射进来（VA 0x60000000），再建一个 640x400x4 的
 
 这条链同时说明了 authority 的分配：显存授权只在 root 手里，模块拿到的只是一块普通
 可写内存；以后要把它换成"模块自己持有一个窗口授权"才是真正的服务化，现在不做。
+
+## 2026-12-27 原生 Gen9 iGPU：EDID / modeset / 自有 surface flip 事件
+
+本轮把 `drivers/igfx/src/gen9/` 做成 Gen9 子目录：`igfx_gen9_{display,opregion,vbt,pci}`
+由 common 迁入，新增 `igfx_gen9_modeset.{h,c}`、`igfx_gen9_edid.{h,c}` 与
+`igfx_gen9_edid_tables.h`（DMT/VIC/standard timing 表）、`igfx_gen9_surface.{h,c}`；
+`igfx_mmio` 保持 common。全部显示控制经用户态 BAR MMIO + resource grant 完成，Kernel
+无显示专用接口。
+
+- EDID：GMBUS 读 2 个 128B block，解析 DTD、standard/established timing、CTA SVD，
+  range limits 过滤与 preferred/最接近 60Hz 选择；`tests/test_igfx_edid.py` 在 host
+  覆盖解码、查表、去重、极性、range 过滤与校验失败。
+- 自有 surface：`test_igfx_surface.py` 覆盖池区间、对齐、连续 GTT 与释放复用；
+  pool 只覆盖 firmware 留下并由 `display_open()` 校验过连续性的两块 surface 槽
+  （`0..(surface_b>>12)+fb_pages`），TOLUD 封顶，不信任整张 GTT 表。真机复现并修复
+  stolen 顶部 1MiB（`0xdb700000` 起）GTT valid 但不可写的空洞：旧的 `0xfd2000`
+  起点让第二块 surface 跨入该空洞，1080p 底部出现黑块；收紧池后满屏。
+- 真机实测（i5-6500 / HD 530 `8086:1912`，AOC 24B2W1，冷启动；`/srv/dhcpboot/zero.efi`
+  sha256 `2da5bcbee20bf3af6efeb58480e819641b24ce7eec8a84853711db2027e78b03`，bundle
+  `out/igfx-flip-events-fixed-20261226/root.bnd` sha256
+  `9084a69e697fc4e718b49c642ab4567f03b8a1e24dd1a6e05ff44bb01dad86a0`）：
+  - 串口交互切 13 个模式（1080p 到 720x400 降序）全部返回 `ret=0`。
+  - 1080p 双自有 surface：`pool start=0x0000 end=0x0fd2`，A `gtt=0x0 phys=0xd9800000
+    pages=2025`，B `gtt=0x7e9000 phys=0xd9fe9000 pages=2025`；`a_bad=none b_bad=none`；
+    write-test `before=0x000000ff after=0x11223344`；6 次 flip 全部 `poll=1`，
+    `vblank-event ret=0`，`main_status=0`；屏幕满屏蓝。
+    日志：`../zero/.scratch/igfx-flip-events-fixed-20261226.log`。
+- host 全量 `python3 -m unittest discover -s tests`：39 tests OK（含新增 EDID/surface）。
+- PIO 迁到 x86_64 arch-private 编号后，当前工作树 bundle 重建为
+  `out/igfx-flip-events-syscall-arch-final-20261227/root.bnd`（sha256 `5fcbd88a...`），
+  对应新内核 `/srv/dhcpboot/zero.efi` 为
+  `out/obj/debug/x86_64-gcc-production-generic-external-root/zero.efi`（sha256
+  `0d798c89...`）。两者已配套在真机跑通两次：
+  - `ESC r` 热重启 1024x768（日志
+    `../zero/.scratch/igfx-flip-events-syscall-arch-final2-20261227.log`）：firmware
+    给 1024x768（pool `0..0x0600`，A/B 各 768 页），`scan none`、write-test 通过，
+    6 次 flip 全部 `poll=1`、`vblank-event ret=0`、`main_status=0`。
+  - WOL 冷启动 1080p（日志
+    `../zero/.scratch/igfx-flip-events-syscall-arch-cold-20261227.log`）：firmware
+    给 1920x1080（pitch 7680，timing px=148500），pool `0x0000..0x0fd2`；A
+    `gtt=0x0 phys=0xd9800000 pages=2025`，B `gtt=0x7e9000 phys=0xd9fe9000 pages=2025`；
+    `a_bad=none b_bad=none`，write-test `0xff -> 0x11223344`；6 次 flip 全部 `poll=1`
+    （frame `1363→1378`、flip `15→20`、SURFLIVE 在 `0x20`/`0x7e9020` 间切换），6 次
+    `vblank-event ret=0`，`main_status=0`。
+- 未覆盖：HPD/热插拔、DP/eDP link training、MSI/MSI-X（flip/vblank 仍为 MMIO 轮询）、
+  multi-plane/cursor、gamma/LUT、HDMI audio、非 firmware 两槽的 device-visible surface
+  分配；Gen9 ID 表外设备继续 fail-closed。
