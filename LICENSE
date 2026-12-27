@@ -1,0 +1,20 @@
+ones licensing notice
+
+Copyright (c) 2026- yywd_123
+
+Except for third-party content and explicit exceptions below, project-owned
+content in this repository is licensed under the GNU General Public License
+version 3 only. The complete terms are in LICENSES/GPL-3.0-only.txt.
+
+Third-party content retains the license and copyright notices supplied by its
+upstream copyright holders. In particular:
+
+- third_party/uacpi/ is the uACPI submodule, licensed under the MIT License;
+  see third_party/uacpi/LICENSE.
+- tests/fb_probe/src/font8x16.h is generated from gohufont, released under
+  the WTFPL version 2 (Copyright (c) 2015 Hugo Chargois).
+- tests/module_panel/os-terminal/ is the local C ABI wrapper; the external
+  crates pinned in Cargo.lock (including os-terminal 0.7.4, MIT) retain their
+  own licenses and copyright notices.
+
+This repository is experimental; this notice does not establish ABI stability.

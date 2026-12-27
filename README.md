@@ -20,6 +20,7 @@ ones 不是 Kernel 的第二份实现，而是一组可替换的用户态组件�
 - `tests/process_probe/src/`：独立父子进程测试成员，不进入普通init
 - `tools/export_abi.py`：从指定 Zero 工作树导出本次消费者需要的公开头快照
 - `tools/build.py`：使用快照独立构建 init 与 bundle
+- `tools/gen_compile_commands.py`：从现有 ABI 快照和构建日志生成根目录 `compile_commands.json` 供 clangd 使用
 - `tools/smoke.py`：调用 Zero 的现有 Scaffold runner 做联合启动验收
 - `tools/verify_device_producer.py`：host uACPI PNP0501 发现原型（只读表，不产生硬件 effect）
 - `tests/`：ones 自身的边界测试
@@ -32,6 +33,13 @@ ones 不是 Kernel 的第二份实现，而是一组可替换的用户态组件�
 ```sh
 python3 tools/export_abi.py --zero ../zero --output out/abi-initial
 python3 tools/build.py --abi out/abi-initial --packer ../zero/scripts/pack-root-bundle.py
+```
+
+clangd（生成根目录 `compile_commands.json`，默认挑 `out/abi-*` 中 header 最全的快照）：
+
+```sh
+python3 tools/gen_compile_commands.py
+python3 tools/gen_compile_commands.py --abi out/abi-syscall-arch-20261227 --define IGFX_PROBE_FLIP_EVENTS=1
 ```
 
 联合 smoke 需要先由 Zero Scaffold 生成一次 `build-inputs`，再传入该目录和 OVMF。命令与证据见 `PLAN.md`；输出只写入 `out/`。
@@ -56,3 +64,7 @@ ESP 布局：`out/run/esp/efi/boot/bootx64.efi` 是 Zero 的 pxe_provider 替身
 串口日志 `out/run/serial.log`、COM2 日志 `out/run/com2.log`。
 
 ones 目前仍处于实验阶段，不承诺跨 Zero 提交或跨版本兼容。ABI 身份由 Zero 的契约文档拥有；snapshot manifest 只绑定本次构建输入。
+
+## 许可证
+
+项目自有内容采用 `GPL-3.0-only`，条款见 `LICENSE` 和 `LICENSES/GPL-3.0-only.txt`。第三方内容保留各自上游许可证：`third_party/uacpi/` 为 MIT；`tests/fb_probe/src/font8x16.h` 的字形来自 WTFPL v2 的 gohufont；`tests/module_panel/os-terminal/` 依赖的外部 crate 按各自许可证分发。
