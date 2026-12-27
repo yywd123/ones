@@ -32,6 +32,7 @@
 #include <zero/experimental/clock.h>
 #include <zero/experimental/construction.h>
 #include <zero/experimental/device.h>
+#include <zero/experimental/x86_64.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/memory_object.h>
 #include <zero/experimental/pci_window.h>
@@ -709,14 +710,14 @@ static long mmio_map(long grant, uint64_t offset, uint64_t length,
 
 static long pio_read(long handle, uint64_t offset, uint32_t width)
 {
-    return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_READ, (uint64_t)handle,
+    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ, (uint64_t)handle,
                   offset, width, 0, 0, 0);
 }
 
 static long pio_write(long handle, uint64_t offset, uint32_t width,
                       uint32_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_WRITE, (uint64_t)handle,
+    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE, (uint64_t)handle,
                   offset, width, value, 0, 0);
 }
 

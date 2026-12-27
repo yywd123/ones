@@ -8,7 +8,8 @@ import subprocess
 
 PROCESS_HEADERS = ("zero/experimental/clock.h", "zero/experimental/execution.h",
     "zero/abi.h", "zero/experimental/construction.h", "zero/experimental/memory_object.h",
-    "zero/experimental/capability.h", "zero/experimental/wait.h")
+    "zero/experimental/capability.h", "zero/experimental/wait.h",
+    "zero/experimental/x86_64.h")
 FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/runtime.h",
     "zero/experimental/firmware_window.h")
 HEADERS = FIRMWARE_HEADERS

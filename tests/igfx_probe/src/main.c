@@ -7,7 +7,7 @@
 
 #include <zero/abi.h>
 #include <zero/experimental/construction.h>
-#include <zero/experimental/device.h>
+#include <zero/experimental/x86_64.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/firmware_window.h>
 #include <zero/experimental/pci_window.h>
@@ -108,13 +108,13 @@ static __attribute__((noreturn)) void fail(uint64_t code)
 
 static long pio_write_byte(long grant, uint64_t offset, uint8_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_WRITE,
+    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE,
         (uint64_t)grant, offset, 1, value, 0, 0);
 }
 
 static long pio_read_byte(long grant, uint64_t offset)
 {
-    return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_READ,
+    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ,
         (uint64_t)grant, offset, 1, 0, 0, 0);
 }
 

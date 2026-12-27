@@ -1,6 +1,6 @@
 #include "serial.h"
 
-#include <zero/experimental/device.h>
+#include <zero/experimental/x86_64.h>
 #include <zero/experimental/resource_grant.h>
 #include <zero/runtime.h>
 
@@ -48,7 +48,7 @@ int ones_serial_reacquire(ones_serial_t *serial)
 static void put_byte(const ones_serial_t *serial, char byte)
 {
     /* 端口偏移 0 = THR，宽度 1：每字节一次 PIO_WRITE，日志量小，不折腾批量。 */
-    (void)zero_syscall6(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_PIO_WRITE,
+    (void)zero_syscall6(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE,
         (uint64_t)serial->grant, 0, 1, (uint64_t)(uint8_t)byte, 0, 0);
 }
 
