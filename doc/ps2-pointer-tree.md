@@ -160,6 +160,8 @@ B/C 都是为了让机制看起来更整齐而扩大核心，收益不抵成本�
     选择 B：鼠标事件必须能区分，kind 是 additive；键码仍用 Set-2 原始值，因为
     布局/映射明确不在本树（N-PTR-3），只有一个键盘实现。
     重开条件：出现第二个键盘类设备，或 dispatcher 要求跨设备统一键码 → 走 C。
+    2027-01-01 更新：USB HID 第二源已落地，已执行 C（Set 2 → HID usage；
+    driver emit 前转换，消费者 keymap 改用 HID usage）。
 
 ### D-IN-4 指针注入通道
 

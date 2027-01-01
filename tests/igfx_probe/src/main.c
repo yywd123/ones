@@ -12,12 +12,29 @@
 #include <zero/experimental/firmware_window.h>
 #include <zero/experimental/pci_window.h>
 #include <zero/experimental/resource_grant.h>
+#include <zero/experimental/device_lease.h>
+#include <zero/experimental/device_lease_syscall.h>
 #include <zero/runtime.h>
 
 #include "igfx_gen9_display.h"
 #include "igfx_gen9_edid.h"
 #include "igfx_gen9_modeset.h"
 #include "igfx_gen9_surface.h"
+#ifdef IGFX_PROBE_GPGPU
+#include "igfx_gen9_gpgpu.h"
+#include "igfx_add1_kernel.h"
+#include "igfx_saxpy2_kernel.h"
+#include "igfx_saxpy2_v4_kernel.h"
+#include "igfx_saxpy2_v4x8_kernel.h"
+#include "igfx_saxpy2_gs8_kernel.h"
+#include "igfx_saxpy2_mt_kernel.h"
+#include "igfx_slm_test_kernel.h"
+#include "igfx_sgemm_naive2_kernel.h"
+#include "igfx_sgemm_tile4x4_kernel.h"
+#include "igfx_sgemm_slm_kernel.h"
+#include "igfx_int8_dot_w_kernel.h"
+#include "igfx_int8_dot_u4_kernel.h"
+#endif
 #include "igfx_mmio.h"
 #include "igfx_gen9_opregion.h"
 #include "igfx_gen9_pci.h"
@@ -55,6 +72,10 @@ static void serial_put(ones_serial_t *port, char value)
 static void serial_write(const char *bytes, uint64_t length)
 {
     for (uint64_t i = 0; i < length; i++) {
+        if (bytes[i] == '\n') {
+            serial_put(&g_log_com1, '\r');
+            serial_put(&g_log_com2, '\r');
+        }
         serial_put(&g_log_com1, bytes[i]);
         serial_put(&g_log_com2, bytes[i]);
     }
@@ -670,6 +691,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     int display_ret = igfx_gen9_display_open(&gpu, &display);
     if (display_ret != 0)
         fail(400 + (uint64_t)(-display_ret));
+    log_text("probe: igfx domain lease=");
+    log_dec((uint64_t)(int64_t)display.lease);
+    log_text("\n");
     igfx_mmio_t mmio = display.mmio;
     igfx_mmio_t gtt = display.gtt;
     for (uint32_t i = 0; i < 4; i++) {
@@ -1111,6 +1135,472 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     log_char('\n');
     probe_next("final");
     log_text("probe: gtt-alias-done\n");
+#ifdef IGFX_PROBE_GPGPU
+    {
+        int bench_fail = 0;
+        struct {
+            const char *name;
+            const uint8_t *kernel;
+            uint32_t bytes;
+            uint32_t floats_per_thread;
+        } cases[4] = {
+            { "v1", igfx_gen9_saxpy2_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_saxpy2_simd32_kernel), 1u },
+            { "v4", igfx_gen9_saxpy2_v4_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_saxpy2_v4_simd32_kernel), 4u },
+            { "v4x8", igfx_gen9_saxpy2_v4x8_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_saxpy2_v4x8_simd32_kernel), 32u },
+            { "gs8", igfx_gen9_saxpy2_gs8_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_saxpy2_gs8_simd32_kernel), 32u },
+        };
+        log_text("probe: bench-start\n");
+        for (uint32_t bc = 0u; bc < 4u; bc++) {
+            igfx_gen9_gpgpu_bench_t sb;
+            int bret = igfx_gen9_gpgpu_run_saxpy(&display,
+                cases[bc].kernel, cases[bc].bytes,
+                IGFX_GEN9_GPGPU_BENCH_ELEMS, cases[bc].floats_per_thread,
+                &sb);
+            log_text("probe: bench ");
+            log_text(cases[bc].name);
+            log_text(" ret=");
+            log_dec(bret < 0 ? (uint64_t)(-bret) : 0u);
+            log_text(" pool_err=");
+            log_dec(sb.pool_error < 0 ? (uint64_t)(-sb.pool_error) : 0u);
+            log_text(" open_err=");
+            log_dec(sb.open_error < 0 ? (uint64_t)(-sb.open_error) : 0u);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" groups=");
+            log_dec(sb.groups);
+            log_text(" count=");
+            log_dec(sb.count);
+            log_text(" fpt=");
+            log_dec(sb.floats_per_thread);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_text(" [");
+            log_dec(sb.tsc_rep[0]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[1]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[2]);
+            log_text("]");
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_char('\n');
+            if (bret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        {
+            igfx_gen9_gpgpu_bench_t sb;
+            int mret = igfx_gen9_gpgpu_run_saxpy_mt(&display,
+                igfx_gen9_saxpy2_mt_simd32_kernel,
+                (uint32_t)sizeof(igfx_gen9_saxpy2_mt_simd32_kernel),
+                IGFX_GEN9_GPGPU_BENCH_ELEMS, 256u, &sb);
+            log_text("probe: bench mt ret=");
+            log_dec(mret < 0 ? (uint64_t)(-mret) : 0u);
+            log_text(" pool_err=");
+            log_dec(sb.pool_error < 0 ? (uint64_t)(-sb.pool_error) : 0u);
+            log_text(" open_err=");
+            log_dec(sb.open_error < 0 ? (uint64_t)(-sb.open_error) : 0u);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" groups=");
+            log_dec(sb.groups);
+            log_text(" count=");
+            log_dec(sb.count);
+            log_text(" fpt=");
+            log_dec(sb.floats_per_thread);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_text(" [");
+            log_dec(sb.tsc_rep[0]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[1]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[2]);
+            log_text("]");
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_char('\n');
+            if (mret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        {
+            igfx_gen9_gpgpu_bench_t sb;
+            int lret = igfx_gen9_gpgpu_run_slm_test(&display,
+                igfx_gen9_slm_test_simd32_kernel,
+                (uint32_t)sizeof(igfx_gen9_slm_test_simd32_kernel), &sb);
+            log_text("probe: slm ret=");
+            log_dec(lret < 0 ? (uint64_t)(-lret) : 0u);
+            log_text(" l3=0x");
+            log_hex(sb.l3cntl, 8);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_char('\n');
+            if (lret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        struct {
+            const char *name;
+            const uint8_t *kernel;
+            uint32_t bytes;
+            uint32_t groups;
+        } scases[2] = {
+            { "naive", igfx_gen9_sgemm_naive2_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_sgemm_naive2_simd32_kernel), 2048u },
+            { "tile4x4", igfx_gen9_sgemm_tile4x4_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_sgemm_tile4x4_simd32_kernel), 128u },
+        };
+        log_text("probe: sgemm-start\n");
+        for (uint32_t sc = 0u; sc < 2u; sc++) {
+            igfx_gen9_gpgpu_bench_t sb;
+            int sret = igfx_gen9_gpgpu_run_sgemm(&display,
+                scases[sc].kernel, scases[sc].bytes, scases[sc].groups, &sb);
+            log_text("probe: sgemm ");
+            log_text(scases[sc].name);
+            log_text(" ret=");
+            log_dec(sret < 0 ? (uint64_t)(-sret) : 0u);
+            log_text(" pool_err=");
+            log_dec(sb.pool_error < 0 ? (uint64_t)(-sb.pool_error) : 0u);
+            log_text(" open_err=");
+            log_dec(sb.open_error < 0 ? (uint64_t)(-sb.open_error) : 0u);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" groups=");
+            log_dec(sb.groups);
+            log_text(" count=");
+            log_dec(sb.count);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_text(" [");
+            log_dec(sb.tsc_rep[0]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[1]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[2]);
+            log_text("]");
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_char('\n');
+            if (sret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        {
+            igfx_gen9_gpgpu_bench_t sb;
+            int sret = igfx_gen9_gpgpu_run_sgemm_slm(&display,
+                igfx_gen9_sgemm_slm_simd32_kernel,
+                (uint32_t)sizeof(igfx_gen9_sgemm_slm_simd32_kernel),
+                64u, &sb);
+            log_text("probe: sgemm slm ret=");
+            log_dec(sret < 0 ? (uint64_t)(-sret) : 0u);
+            log_text(" l3=0x");
+            log_hex(sb.l3cntl, 8);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" groups=");
+            log_dec(sb.groups);
+            log_text(" count=");
+            log_dec(sb.count);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_text(" [");
+            log_dec(sb.tsc_rep[0]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[1]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[2]);
+            log_text("]");
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_char('\n');
+            if (sret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        struct {
+            const char *name;
+            const uint8_t *kernel;
+            uint32_t bytes;
+            uint32_t groups;
+        } icases[2] = {
+            { "w", igfx_gen9_int8_dot_w_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_int8_dot_w_simd32_kernel), 128u },
+            { "u4", igfx_gen9_int8_dot_u4_simd32_kernel,
+              (uint32_t)sizeof(igfx_gen9_int8_dot_u4_simd32_kernel), 128u },
+        };
+        log_text("probe: int8-start\n");
+        for (uint32_t ic = 0u; ic < 2u; ic++) {
+            igfx_gen9_gpgpu_bench_t sb;
+            int iret = igfx_gen9_gpgpu_run_int8dot(&display,
+                icases[ic].kernel, icases[ic].bytes, icases[ic].groups, &sb);
+            log_text("probe: int8 ");
+            log_text(icases[ic].name);
+            log_text(" ret=");
+            log_dec(iret < 0 ? (uint64_t)(-iret) : 0u);
+            log_text(" pool_err=");
+            log_dec(sb.pool_error < 0 ? (uint64_t)(-sb.pool_error) : 0u);
+            log_text(" open_err=");
+            log_dec(sb.open_error < 0 ? (uint64_t)(-sb.open_error) : 0u);
+            log_text(" submit=");
+            log_dec(sb.submit < 0 ? 99u : 0u);
+            log_text(" marker=");
+            log_dec(sb.marker);
+            log_text(" groups=");
+            log_dec(sb.groups);
+            log_text(" rows=");
+            log_dec(sb.count);
+            log_text(" tsc=");
+            log_dec(sb.tsc_best);
+            log_text(" [");
+            log_dec(sb.tsc_rep[0]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[1]);
+            log_char(' ');
+            log_dec(sb.tsc_rep[2]);
+            log_text("]");
+            log_text(" bad=");
+            log_dec(sb.bad);
+            log_text(" first_bad=");
+            log_dec(sb.first_bad_index);
+            log_text("/0x");
+            log_hex(sb.first_bad_got, 8);
+            log_text("/0x");
+            log_hex(sb.first_bad_want, 8);
+            log_char('\n');
+            if (iret != 0 || sb.marker == 0u || sb.bad != 0u)
+                bench_fail = 1;
+        }
+
+        igfx_gen9_gpgpu_result_t gr;
+        log_text("probe: gpgpu-start\n");
+        int gpgpu_ret = igfx_gen9_gpgpu_run(&display,
+            igfx_gen9_add1_simd32_kernel,
+            (uint32_t)sizeof(igfx_gen9_add1_simd32_kernel), &gr);
+        log_text("probe: gpgpu ret=");
+        log_dec(gpgpu_ret < 0 ? (uint64_t)(-gpgpu_ret) : 0u);
+        log_text(" pool_err=");
+        log_dec(gr.pool_error < 0 ? (uint64_t)(-gr.pool_error) : 0u);
+        log_text(" open_err=");
+        log_dec(gr.open_error < 0 ? (uint64_t)(-gr.open_error) : 0u);
+        log_text(" fw_gt=0x");
+        log_hex(gr.fw_gt_ack, 8);
+        log_text(" fw_rd=0x");
+        log_hex(gr.fw_render_ack, 8);
+        log_text(" rb=0x");
+        log_hex(gr.rb_ctl, 2);
+        log_char('/');
+        log_hex(gr.rb_start, 8);
+        log_char('/');
+        log_hex(gr.rb_tail, 4);
+        log_char('/');
+        log_hex(gr.rb_head, 4);
+        log_char('\n');
+        log_text(" pool_page=0x");
+        log_hex(gr.pool_first_page, 4);
+        log_text(" pages=");
+        log_dec(gr.pool_pages);
+        log_text(" ring_phys=0x");
+        log_hex(gr.ring_phys, 8);
+        log_text(" saved=0x");
+        log_hex(gr.saved_ctl, 8);
+        log_char('/');
+        log_hex(gr.saved_start, 8);
+        log_char('/');
+        log_hex(gr.saved_tail, 8);
+        log_char('/');
+        log_hex(gr.saved_head, 8);
+        log_char('\n');
+        log_text("probe: gpgpu scratch submit=");
+        log_dec(gr.scratch_submit < 0 ? (uint64_t)(-gr.scratch_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.scratch_head, 8);
+        log_text(" val=0x");
+        log_hex(gr.scratch_val, 8);
+        log_char('\n');
+        log_text("probe: gpgpu pre submit=");
+        log_dec(gr.pre_submit < 0 ? (uint64_t)(-gr.pre_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.pre_head, 8);
+        log_text(" polls=");
+        log_dec(gr.pre_polls);
+        log_text(" marker=");
+        log_dec(gr.pre_marker);
+        log_text(" m2=0x");
+        log_hex(gr.pre_m2, 8);
+        log_char('\n');
+        log_text("probe: gpgpu eot submit=");
+        log_dec(gr.eot_submit < 0 ? (uint64_t)(-gr.eot_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.eot_head, 8);
+        log_text(" polls=");
+        log_dec(gr.eot_polls);
+        log_text(" marker=");
+        log_dec(gr.eot_marker);
+        log_char('\n');
+        log_text("probe: gpgpu s1 submit=");
+        log_dec(gr.stage1_submit < 0 ? (uint64_t)(-gr.stage1_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.stage1_head, 8);
+        log_text(" polls=");
+        log_dec(gr.stage1_polls);
+        log_text(" marker=");
+        log_dec(gr.stage1_marker);
+        log_text(" bad=");
+        log_dec(gr.stage1_bad);
+        log_text(" touched=");
+        log_dec(gr.stage1_touched);
+        log_char('\n');
+        log_text("probe: gpgpu s2 submit=");
+        log_dec(gr.stage2_submit < 0 ? (uint64_t)(-gr.stage2_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.stage2_head, 8);
+        log_text(" polls=");
+        log_dec(gr.stage2_polls);
+        log_text(" marker=");
+        log_dec(gr.stage2_marker);
+        log_text(" bad=");
+        log_dec(gr.stage2_bad);
+        log_text(" first_bad=");
+        log_dec(gr.first_bad_index);
+        log_text(" got=0x");
+        log_hex(gr.first_bad_got, 8);
+        log_text(" want=0x");
+        log_hex(gr.first_bad_want, 8);
+        log_char('\n');
+        log_text("probe: gpgpu dbg1 excc=0x");
+        log_hex(gr.s1_excc, 8);
+        log_text(" ipeir=0x");
+        log_hex(gr.s1_ipeir, 8);
+        log_text(" ipehr=0x");
+        log_hex(gr.s1_ipehr, 8);
+        log_text(" instps=0x");
+        log_hex(gr.s1_instps, 8);
+        log_text(" acthd=0x");
+        log_hex(gr.s1_acthd, 8);
+        log_text(" fadd=0x");
+        log_hex(gr.s1_dmafadd, 8);
+        log_text(" mode=0x");
+        log_hex(gr.s1_mode, 8);
+        log_text(" eir=0x");
+        log_hex(gr.s1_eir, 8);
+        log_text(" esr=0x");
+        log_hex(gr.s1_esr, 8);
+        log_text(" emr=0x");
+        log_hex(gr.s1_emr, 8);
+        log_text(" idone=0x");
+        log_hex(gr.s1_instdone, 8);
+        log_text(" bb=0x");
+        log_hex(gr.s1_bbstate, 8);
+        log_text(" thr=0x");
+        log_hex(gr.s1_thr, 8);
+        log_text("/0x");
+        log_hex(gr.s1_thr_udw, 8);
+        log_text(" fsm2=0x");
+        log_hex(gr.s1_fefsm2, 8);
+        log_char('\n');
+        log_text("probe: gpgpu dbg2 excc=0x");
+        log_hex(gr.end_excc, 8);
+        log_text(" ipeir=0x");
+        log_hex(gr.end_ipeir, 8);
+        log_text(" ipehr=0x");
+        log_hex(gr.end_ipehr, 8);
+        log_text(" instps=0x");
+        log_hex(gr.end_instps, 8);
+        log_text(" acthd=0x");
+        log_hex(gr.end_acthd, 8);
+        log_text(" fadd=0x");
+        log_hex(gr.end_dmafadd, 8);
+        log_text(" mode=0x");
+        log_hex(gr.end_mode, 8);
+        log_text(" eir=0x");
+        log_hex(gr.end_eir, 8);
+        log_text(" esr=0x");
+        log_hex(gr.end_esr, 8);
+        log_text(" emr=0x");
+        log_hex(gr.end_emr, 8);
+        log_text(" idone=0x");
+        log_hex(gr.end_instdone, 8);
+        log_text(" bb=0x");
+        log_hex(gr.end_bbstate, 8);
+        log_char('\n');
+        log_text("probe: gpgpu bad submit=");
+        log_dec(gr.bad_submit < 0 ? (uint64_t)(-gr.bad_submit) : 0u);
+        log_text(" head=0x");
+        log_hex(gr.bad_head, 8);
+        log_text(" excc=0x");
+        log_hex(gr.bad_excc, 8);
+        log_text(" eir=0x");
+        log_hex(gr.bad_eir, 8);
+        log_text(" esr=0x");
+        log_hex(gr.bad_esr, 8);
+        log_text(" mode=0x");
+        log_hex(gr.bad_mode, 8);
+        log_char('\n');
+        probe_next("gpgpu");
+        if (gpgpu_ret != 0)
+            fail(600u + (uint64_t)(-gpgpu_ret));
+        if (gr.eot_marker == 0u)
+            fail(607u);
+        int stage1_ok = gr.stage1_bad == 0u && gr.stage1_touched == 0u;
+        uint32_t worst_bad = gr.stage2_bad;
+        if (!stage1_ok && gr.stage1_bad > worst_bad)
+            worst_bad = gr.stage1_bad;
+        if (!stage1_ok || gr.stage2_bad != 0u)
+            fail(620u + (worst_bad > 63u ? 63u : worst_bad));
+        log_text("probe: gpgpu-ok\n");
+        if (bench_fail)
+            fail(630u);
+    }
+#endif
 #ifdef IGFX_PROBE_MODESET_REPLAY
     probe_next("before-replay");
     dump_replay_regs("before", &display, pipe_state.port);

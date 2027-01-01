@@ -37,13 +37,13 @@ static void expect_none(uint16_t code) {
 int main(void) {
     /* 全字母 a..z：set2 make code 与 ASCII 一一对应 */
     static const struct { uint16_t code; char lower; char upper; } letters[] = {
-        {0x15, 'q', 'Q'}, {0x1a, 'z', 'Z'}, {0x1b, 's', 'S'}, {0x1c, 'a', 'A'},
-        {0x1d, 'w', 'W'}, {0x21, 'c', 'C'}, {0x22, 'x', 'X'}, {0x23, 'd', 'D'},
-        {0x24, 'e', 'E'}, {0x2a, 'v', 'V'}, {0x2b, 'f', 'F'}, {0x2c, 't', 'T'},
-        {0x2d, 'r', 'R'}, {0x31, 'n', 'N'}, {0x32, 'b', 'B'}, {0x33, 'h', 'H'},
-        {0x34, 'g', 'G'}, {0x35, 'y', 'Y'}, {0x3a, 'm', 'M'}, {0x3b, 'j', 'J'},
-        {0x3c, 'u', 'U'}, {0x42, 'k', 'K'}, {0x43, 'i', 'I'}, {0x44, 'o', 'O'},
-        {0x4b, 'l', 'L'}, {0x4d, 'p', 'P'},
+        {0x14, 'q', 'Q'}, {0x1d, 'z', 'Z'}, {0x16, 's', 'S'}, {0x04, 'a', 'A'},
+        {0x1a, 'w', 'W'}, {0x06, 'c', 'C'}, {0x1b, 'x', 'X'}, {0x07, 'd', 'D'},
+        {0x08, 'e', 'E'}, {0x19, 'v', 'V'}, {0x09, 'f', 'F'}, {0x17, 't', 'T'},
+        {0x15, 'r', 'R'}, {0x11, 'n', 'N'}, {0x05, 'b', 'B'}, {0x0b, 'h', 'H'},
+        {0x0a, 'g', 'G'}, {0x1c, 'y', 'Y'}, {0x10, 'm', 'M'}, {0x0d, 'j', 'J'},
+        {0x18, 'u', 'U'}, {0x0e, 'k', 'K'}, {0x0c, 'i', 'I'}, {0x12, 'o', 'O'},
+        {0x0f, 'l', 'L'}, {0x13, 'p', 'P'},
     };
     for (unsigned i = 0; i < sizeof(letters) / sizeof(letters[0]); i++) {
         expect(letters[i].code, 0, letters[i].lower);
@@ -52,9 +52,9 @@ int main(void) {
 
     /* 数字与上档符号 */
     static const struct { uint16_t code; char digit; char symbol; } digits[] = {
-        {0x16, '1', '!'}, {0x1e, '2', '@'}, {0x26, '3', '#'}, {0x25, '4', '$'},
-        {0x2e, '5', '%'}, {0x36, '6', '^'}, {0x3d, '7', '&'}, {0x3e, '8', '*'},
-        {0x46, '9', '('}, {0x45, '0', ')'},
+        {0x1e, '1', '!'}, {0x1f, '2', '@'}, {0x20, '3', '#'}, {0x21, '4', '$'},
+        {0x22, '5', '%'}, {0x23, '6', '^'}, {0x24, '7', '&'}, {0x25, '8', '*'},
+        {0x26, '9', '('}, {0x27, '0', ')'},
     };
     for (unsigned i = 0; i < sizeof(digits) / sizeof(digits[0]); i++) {
         expect(digits[i].code, 0, digits[i].digit);
@@ -62,30 +62,30 @@ int main(void) {
     }
 
     /* 控制键与标点 */
-    expect(0x29, 0, ' ');
-    expect(0x5a, 0, '\n');
-    expect(0x66, 0, '\b');
-    expect(0x0d, 0, '\t');
-    expect(0x4e, 1, '_');
-    expect(0x41, 1, '<');
-    expect(0x49, 1, '>');
-    expect(0x4c, 1, ':');
-    expect(0x52, 1, '"');
+    expect(0x2c, 0, ' ');
+    expect(0x28, 0, '\n');
+    expect(0x2a, 0, '\b');
+    expect(0x2b, 0, '\t');
+    expect(0x2d, 1, '_');
+    expect(0x36, 1, '<');
+    expect(0x37, 1, '>');
+    expect(0x33, 1, ':');
+    expect(0x34, 1, '"');
 
     /* shift 自身不是字符；修饰键与未声明码不得产出 */
-    if (!ones_ps2_keymap_is_shift(0x12) || !ones_ps2_keymap_is_shift(0x59)) {
+    if (!ones_ps2_keymap_is_shift(0xe1) || !ones_ps2_keymap_is_shift(0xe5)) {
         printf("FAIL shift detection\n");
         failures++;
     }
-    if (ones_ps2_keymap_is_shift(0x1c)) {
+    if (ones_ps2_keymap_is_shift(0x04)) {
         printf("FAIL 'a' treated as shift\n");
         failures++;
     }
-    expect_none(0x12);
-    expect_none(0x59);
-    expect_none(0x14);   /* ctrl */
-    expect_none(0x76);   /* esc */
-    expect_none(0x58);   /* caps */
+    expect_none(0xe1);
+    expect_none(0xe5);
+    expect_none(0xe0);   /* ctrl */
+    expect_none(0x29);   /* esc */
+    expect_none(0x39);   /* caps */
     expect_none(0xff);
 
     printf("failures=%d\n", failures);

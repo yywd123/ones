@@ -480,7 +480,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     ps2_probe_client_boot_t client_boot = {
         .magic = PS2_PROBE_CLIENT_BOOT_MAGIC,
         .event_handle = (uint64_t)client_event,
-        .expected_code = 0x1c,
+        .expected_code = 0x04,
         .wait_budget_ns = CLIENT_WAIT_BUDGET_NS,
         .require_pointer = 1,
         /* --send-mouse 8,0：客户端要看到解析出的 dx 正好是 8。 */

@@ -50,7 +50,7 @@ int main(void)
 
     /* 1. make → press 事件，序号从 0 开始。 */
     assert(ones_ps2_keyboard_byte(&keyboard, 0x1c, sink, &state) == 1);
-    assert(state.count == 1 && state.events[0].code == 0x1c
+    assert(state.count == 1 && state.events[0].code == 0x04
         && state.events[0].kind == ONES_PS2_EVENT_KIND_KEY
         && state.events[0].flags == ONES_PS2_EVENT_PRESSED
         && state.events[0].sequence == 0 && state.events[0].dropped == 0);
@@ -63,12 +63,12 @@ int main(void)
         && state.events[1].sequence == 1);
     /* 4. 任何键码都产事件：0x32（m）以前被白名单吃掉，现在必须出来。 */
     assert(ones_ps2_keyboard_byte(&keyboard, 0x32, sink, &state) == 1);
-    assert(state.count == 3 && state.events[2].code == 0x32
+    assert(state.count == 3 && state.events[2].code == 0x05
         && state.events[2].flags == ONES_PS2_EVENT_PRESSED);
     /* 扩展键：0xE0 前缀后是 0x100|byte。 */
     assert(ones_ps2_keyboard_byte(&keyboard, 0xe0, sink, &state) == 0);
     assert(ones_ps2_keyboard_byte(&keyboard, 0x4d, sink, &state) == 1);
-    assert(state.count == 4 && state.events[3].code == 0x14d);
+    assert(state.count == 4 && state.events[3].code == 0xe4);
 
     /* 5. release 交付失败 → 下一次喂字节先补发 synthesized release。 */
     memset(&keyboard, 0, sizeof(keyboard));
@@ -81,9 +81,9 @@ int main(void)
     assert(keyboard.dropped == 1 && keyboard.unreliable == 1);
     state.fail_from = 0;
     assert(ones_ps2_keyboard_resync(&keyboard, sink, &state) == 0);
-    assert(count_code(&state, 0x1c, ONES_PS2_EVENT_SYNTHESIZED) == 1);
+    assert(count_code(&state, 0x04, ONES_PS2_EVENT_SYNTHESIZED) == 1);
     assert(keyboard.unreliable == 0);
-    assert(keyboard.delivered[0x1c >> 3] == 0);
+    assert(keyboard.delivered[0x04 >> 3] == 0);
 
     /* 6. 补发也失败时键留在表里，下一次 resync 继续试。 */
     memset(&keyboard, 0, sizeof(keyboard));
@@ -91,10 +91,10 @@ int main(void)
     assert(ones_ps2_keyboard_byte(&keyboard, 0x1c, sink, &state) == 1);
     state.fail_from = 2;
     assert(ones_ps2_keyboard_resync(&keyboard, sink, &state) < 0);
-    assert((keyboard.delivered[0x1c >> 3] >> (0x1c & 7)) & 1);
+    assert((keyboard.delivered[0x04 >> 3] >> (0x04 & 7)) & 1);
     state.fail_from = 0;
     assert(ones_ps2_keyboard_resync(&keyboard, sink, &state) == 0);
-    assert(((keyboard.delivered[0x1c >> 3] >> (0x1c & 7)) & 1) == 0);
+    assert(((keyboard.delivered[0x04 >> 3] >> (0x04 & 7)) & 1) == 0);
 
     /* 7. 交付失败的 press 不得让客户端"以为按着"。 */
     memset(&keyboard, 0, sizeof(keyboard));
@@ -103,7 +103,7 @@ int main(void)
     assert(ones_ps2_keyboard_byte(&keyboard, 0x1c, sink, &state) < 0);
     state.fail_from = 0;
     assert(ones_ps2_keyboard_resync(&keyboard, sink, &state) == 0);
-    assert(count_code(&state, 0x1c, ONES_PS2_EVENT_SYNTHESIZED) == 0);
+    assert(count_code(&state, 0x04, ONES_PS2_EVENT_SYNTHESIZED) == 0);
     return 0;
 }
 '''
@@ -122,9 +122,12 @@ class Ps2KeyboardTests(unittest.TestCase):
                          "-Werror", "-fsanitize=undefined",
                          "-fno-sanitize-recover=all",
                          "-I" + str(ROOT / "drivers/ps2/src"),
+                         "-I" + str(ROOT / "drivers/input/src"),
+                         "-I" + str(ROOT / "drivers/input/src"),
                          str(root / "harness.c"),
                          str(ROOT / "drivers/ps2/src/keyboard.c"),
                          str(ROOT / "drivers/ps2/src/decode.c"),
+                         str(ROOT / "drivers/ps2/src/keymap_set2_to_hid.c"),
                          "-o", str(binary)],
                         capture_output=True, text=True)
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)

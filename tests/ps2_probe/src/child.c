@@ -85,7 +85,7 @@ __attribute__((noreturn)) void child_entry(uint64_t boot_va, uint64_t role)
         .state = (ps2_probe_sink_state_t *)(uintptr_t)boot->probe_va,
     };
     /* 期望键码是 probe 的判据，不是驱动的知识：记分页由两个线程共用。 */
-    __atomic_store_n(&sink.state->expected_code, UINT64_C(0x1c),
+    __atomic_store_n(&sink.state->expected_code, UINT64_C(0x04),
         __ATOMIC_RELEASE);
     ones_ps2_driver_client_t client = {
         .sink = deliver,

@@ -51,7 +51,7 @@ int main(void) {
                 with self.subTest(compiler=compiler):
                     compiled = subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror',
                         '-fsanitize=undefined','-fno-sanitize-recover=all',
-                        '-I'+str(ROOT/'drivers/ps2/src'), str(p/'test.c'),
+                        '-I'+str(ROOT/'drivers/ps2/src'), '-I'+str(ROOT/'drivers/input/src'), str(p/'test.c'),
                         str(ROOT/'drivers/ps2/src/decode.c'), '-o', str(p/'test')],capture_output=True,text=True)
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)
                     run = subprocess.run([str(p/'test')],capture_output=True,text=True)
@@ -126,6 +126,7 @@ int main(void)
                         [compiler, "-std=gnu2x", "-O1", "-Wall", "-Wextra",
                          "-Werror",
                          "-I" + str(ROOT / "drivers/ps2/src"),
+                         "-I" + str(ROOT / "drivers/input/src"),
                          "-I" + str(ROOT / "out/abi-device/include"),
                          str(root / "harness.c"),
                          str(ROOT / "drivers/ps2/src/ps2_capability.c"),

@@ -264,6 +264,7 @@ class Ps2ControllerTests(unittest.TestCase):
                 subprocess.run(
                     [compiler, "-std=gnu2x", "-O1", "-Wall", "-Wextra", "-Werror",
                      "-I", str(ROOT / "drivers/ps2/src"),
+                         "-I", str(ROOT / "drivers/input/src"),
                      str(root / "harness.c"),
                      str(ROOT / "drivers/ps2/src/controller.c"),
                      str(ROOT / "drivers/ps2/src/decode.c"),

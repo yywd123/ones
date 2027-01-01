@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "keymap_set2_to_hid.h"
 
 #define ONES_PS2_CODE_LIMIT 512u
 
@@ -80,6 +81,9 @@ int ones_ps2_keyboard_byte(ones_ps2_keyboard_t *keyboard, uint8_t byte,
     int decoded = ps2_key_byte(&keyboard->decoder, byte, &event);
     if (decoded != 1)
         return 0;
+    uint16_t usage = ones_ps2_keymap_set2_to_hid(event.code);
+    if (usage == 0)
+        return 0;
     uint16_t flags = event.pressed ? ONES_PS2_EVENT_PRESSED : 0;
-    return emit(keyboard, event.code, flags, sink, context) == 0 ? 1 : -1;
+    return emit(keyboard, usage, flags, sink, context) == 0 ? 1 : -1;
 }

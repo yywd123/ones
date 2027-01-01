@@ -1191,3 +1191,166 @@ MMIO 授权把显存映射进来（VA 0x60000000），再建一个 640x400x4 的
 - 未覆盖：HPD/热插拔、DP/eDP link training、MSI/MSI-X（flip/vblank 仍为 MMIO 轮询）、
   multi-plane/cursor、gamma/LUT、HDMI audio、非 firmware 两槽的 device-visible surface
   分配；Gen9 ID 表外设备继续 fail-closed。
+
+## xHCI 控制器核心（userspace host 切片）
+
+新增 `drivers/usb/xhci/src/xhci.h` 与 `drivers/usb/xhci/src/xhci_controller.c`，只放 xHCI
+driver 的纯逻辑：capability 读取/校验、DMA 角色页检查（含 scratchpad ≤16 与 DCBAA
+pointer array）、有界 CNR/halt/HCRST reset、CONFIG/DCBAA/CRCR/ERST/ERDP/IMAN 编程、
+start/stop、No-Op command 提交、event ring 消费和 link/cycle wrap。MMIO、时钟和
+DMA 页全部由调用者注入；模块不调用 syscall、不接触真实 BAR，也不进入 Zero 内核
+production closure。
+
+`tests/test_xhci_controller.py` 用 fake MMIO 在 GCC/Clang + UBSan 下运行同一状态机，
+覆盖 CNR/HCH/HCRST timeout、HCE、start/stop timeout、scratchpad 角色集合错配、ring
+255+1 wrap、事件 cycle 过滤、ERDP 更新与 pending command 记账。
+
+本轮继续补上前一阶段缺口：通用 command 提交与有界 event wait、root port PORTSC
+查询和有界 reset（PR/PED/PRC 回读）、Enable Slot、Input Context/Slot/EP0 Context
+填写与 Address Device（仅接受 32-byte context；CSZ!=0 fail closed），以及 EP0
+control transfer（Setup/Data/Status TRB、方向规则、IOC 在 Status Stage、doorbell
+slot1 EP0、Transfer Event slot/endpoint/status 校验，Success/Short Packet 视为成功，
+Stall 映射 STALL）。EP0 ring 的 link TRB 更新与 wrap 也有了测试。
+
+反向验证：去掉 CSZ 检查会让 `test_read_caps` 的断言失败；把 Status Stage 方向固定
+为 OUT 会让 `test_control_transfer` 的断言失败；两处均已还原并核对 SHA。
+
+本轮继续补上 HID 设备的最小配置和报告路径（仍为 host fake MMIO）：
+
+- `ones_xhci_configure_hid_ep1`：提交 Configure Endpoint（Input Control `A0|A3`，
+  Slot Context `Context Entries=3`，DCI3 EP1 IN Endpoint Context，EP1 ring 的 Link
+  TRB/DCS），按 speed 换算 interrupt Interval（HS=`bInterval-1`，FS/LS=
+  `floor(log2(bInterval))+3`），拒绝 EP1 以外的端点、packet >64、非法 interval 和
+  USB3 speed。
+- `ones_xhci_ep1_interrupt_in`：EP1 Normal TRB（IOC）、DCI3 doorbell 3、Transfer
+  Event 的 slot/endpoint/TRB 指针校验，admission depth 1；report 写入
+  `ONES_XHCI_ROLE_EP1_REPORT` 页，length 限制 1..64；Success/Short Packet 成功，
+  Stall/其他错误分别映射。
+- Full-Speed EP0 初始 Max Packet 改为 64（读取 device descriptor 后按真实
+  `bMaxPacketSize0` 走 Evaluate Context 的路径尚未实现）。
+
+反向验证：把 HS interval 改成未减 1，`test_configure_ep1` 的 `ep1[0] == 9<<16`
+断言失败；把 EP1 doorbell 值误写成 EP0 DCI1，`test_ep1_report` 的 transfer event
+断言失败；两处均已还原并核对 SHA。
+
+本轮增加 USB 描述符读取层 `drivers/usb/xhci/src/xhci_desc.{h,c}`：
+
+- 只接受 18-byte Device Descriptor，校验 `bMaxPacketSize0` ∈ {8,16,32,64} 和
+  `bNumConfigurations != 0`。
+- 解析 Configuration Descriptor blob 时只读取 `wTotalLength` 范围；零长度/截断
+  descriptor、越界、缺少 endpoint/report、多于一个 HID interface 均 fail closed。
+- 只接受 boot HID interface（class 3、subclass 1、protocol 1/2）上的 EP1 interrupt
+  IN（地址 0x81）、`wMaxPacketSize` 1..64、非零 `bInterval` 和 Report Descriptor
+  length；输出 Configuration Value/interface/endpoint 供后续 SET_CONFIGURATION
+  与 Report Descriptor 请求使用。
+- 反向验证：把 `max_packet > 64` 放宽为 `> 128` 后 `test_usb_descriptors` 断言失败，
+  已还原。同文件还新增 boot keyboard（8-byte：modifiers/6 keys/保留字节为 0）和 boot
+  mouse（3-byte：buttons 1..3 位、signed dx/dy）解析，长度/保留位错误 fail closed。
+
+本轮再补 Evaluate Context 与常用控制请求包装：`ones_xhci_set_ep0_max_packet` 用
+A1 只更新 EP0 Context（按 current speed 校验 8/16/32/64/512 合法组合），成功后更新
+`ep0_max_packet`；`ones_xhci_get_descriptor`、`set_configuration`、`set_hid_idle`、
+`set_hid_protocol` 走既有 EP0 control transfer 路径，测试校验 Setup Stage 的
+bmRequestType/bRequest/wValue/wIndex/wLength 与方向字段。
+
+本轮还新增 `drivers/usb/xhci/src/xhci_enum.c` 的 `ones_xhci_enumerate_hid`：在同一
+fake MMIO 路径上完成 device descriptor 读取与校验、必要时 Evaluate Context 校正
+EP0 MPS、读取完整 configuration descriptor、SET_CONFIGURATION、SET_PROTOCOL(boot)、
+SET_IDLE、读取 Report Descriptor（只取回字节，不解析内容）并 Configure Endpoint EP1
+IN。host fake 增加自动响应 GET_DESCRIPTOR 与 report 阶段检查；测试校验输出 descriptor
+字段、EP1 ready、Evaluate/Configure 命令顺序及抓取到的 descriptor 数据。`xhci_enum.c`
+还提供 `ones_xhci_read_boot_keyboard`/`read_boot_mouse`，在同一 host 路径上通过 EP1
+读取 report 并解码。仍未接真实 BAR/DMA/IOVA/IRQ 或 guest 硬件路径；Report Descriptor
+内容解析和真实设备枚举仍未实现。
+
+
+## xHCI USB HID 首条真实 userspace 链路
+
+Zero 侧新增 area `0x0f` 的窄 `device_lease`（见 Zero `doc/roadmap/device-lease.md`）后，
+`tests/xhci_probe/src/main.c` 作为首个 userspace consumer 接入现有 `drivers/usb/xhci`：
+
+- 从 FWMW/ECAM 找 `qemu-xhci`（`1b36:000d`，class `0c/03/30`）和 BAR0；
+- `LEASE_OPEN` 取得 VT-d allowing domain，`DMA_ROLE` 建立 10 个 4 KiB role 页并返回
+  memory cap + low 4 GiB IOVA，`ALLOW → MSIX_ROUTE → BAR0 0x0000..0x2fff MMIO grant → ARM`；
+- 控制器完成 reset/port/slot/Address Device/descriptor/HID 枚举，EP1 收到 QMP 注入的 `a`
+  boot keyboard report（HID usage `0x04`）。
+
+实际证据（Kernel `production-vtd-deny-all` build-inputs
+`20270101T100632.973679Z-debug-524692`，QEMU TCG/SMP1，`--xhci` + `--send-keys a --send-key-interval 1 --send-key-limit 20`）：
+
+- `out/smoke-xhci-final/receipt/com2.log`：
+  `xhci-hid: start` / `pci bar0=000081010000` / `enumerated slot=1 proto=1` /
+  `PASS key=04 mod=00` / `xhci-hid: done`；runner exit 0，root `thread-exit`。
+  后续接入 `drivers/usb/hid/src/boot_keyboard.c` 后同一路径记录
+  `press usage=04 char='a'` / `release usage=04` / `PASS usage=04`，证明 press/release
+  状态差分与 US 布局 ASCII 映射在 guest 内实际运行。随后通过独立 client 进程
+  （endpoint receive cap）验证同一 press/release，`com2.log` 出现 `xhci-hid: client PASS`。
+- 不注入按键的同一构建：`out/smoke-xhci-nokey/receipt/com2.log` 记录
+  `enumerated slot=1 proto=1`、`fail 139`，`main_source=process-exit`、
+  `main_status=0x8b`，runner exit 1；证明 report 不是伪造成功。
+- `make run-unittest`（Zero host）74/74；`production-vtd-deny-all-smoke` 通过。
+
+当前边界：MSI-X handler 只承接投递，driver 通过 event ring 轮询；尚无 public
+interrupt-event/waitset 语义和真机验证。Zero 进程 finalizer 已补 device lease 异常退出
+回收；无按键失败路径（process-exit 139）实测不挂死。下一步把 report 接入 input
+broker/消费者。
+
+PS/2 事件码空间迁移（2027-01-01）：新增 `drivers/ps2/src/keymap_set2_to_hid.{h,c}`，
+`keyboard.c` 在 emit 前把 Set 2 make code 转成 HID usage（`a` 0x1c → 0x04），
+消费者 `keymap.c`/`fb_panel` 改用 HID usage 的 ASCII 与 shift 表；`ps2_probe` 的期望码
+随之改成 0x04。`test_ps2_keyboard`、`test_ps2_keymap` 与全部 41 个 ones unittest 通过；
+QEMU ps2-probe（按键 a + `--send-mouse 8,0`）端到端仍以
+`main_source=thread-exit` / runner exit 0 收尾。
+
+2027-01-01 续：xHCI event 等待接入 Zero 新增 `DEVICE_LEASE WAIT_IRQ`（area 0x0f op 0x06）。
+lease MSI-X handler 更新单调中断序号并唤醒等待者；`ones_xhci_wait_event` 通过
+`config.wait_irq` 阻塞等待（保留 host harness 为空回调的旧路径）。QEMU
+`qemu-xhci` + `usb-kbd` 实测仍为 `press usage=04 char='a'` / `release usage=04` /
+`client PASS` / `done`，runner exit 0。内核 host unittest 74/74 与
+`production-vtd-deny-all-smoke` 通过。
+
+2027-01-01 再续：新增最小 input broker 进程（`tests/xhci_probe/src/broker.c`）：
+从 xHCI driver endpoint 收 HID usage 事件，维护 pressed 状态，fanout 到两个独立
+client endpoint；源关闭时给仍按下的键补发 synthesized release。root 建三段
+endpoint（driver→broker→2 clients）并把 client 进程扩为两个。QEMU 实测
+`xhci-hid: broker+2 clients PASS` / `done`，runner exit 0；ones 既有 41 个 unittest 仍通过。
+
+2027-01-01 再再续：把 broker 的 pressed 状态与源关闭补发逻辑抽到设备无关
+`drivers/input/src/input_broker.{h,c}`，并新增 24 字节归一化事件记录
+`drivers/input/src/input_event.h`（与既有 `ones_ps2_event_t` 布局兼容）。xHCI probe
+的 driver/client/broker 全部改用该事件记录，broker 进程实际调用通用核心；
+QEMU 实测仍为 `broker+2 clients PASS` / `done`，runner exit 0，ones 41 个 unittest 通过。
+
+2027-01-01 再再再续：`drivers/ps2/src/event.h` 改为复用 `drivers/input/src/input_event.h`
+的 `ones_input_event_t`（`ones_ps2_event_t` 保留为 typedef 兼容名）；PS/2 键盘/指针事件
+与 xHCI HID 事件现在共享同一条 24 字节线格式定义。ones 41 个 unittest 与 ps2-probe 构建通过。
+
+2027-01-01 鼠标切片：xHCI probe 在 protocol=2 时走 `ones_xhci_read_boot_mouse`，把
+boot mouse report 归一化成 `ONES_INPUT_EVENT_KIND_POINTER` 事件（dx/dy/buttons）经
+同一 broker 状态核心 fanout 到两个 client；client 按 `expected_kind`/`expected_dx`
+核对真实位移。`tools/smoke.py --xhci-device mouse --send-mouse 8,0` + Zero runner
+`ZERO_PRODUCTION_XHCI=mouse`（qemu-xhci + usb-mouse）实测：
+`proto=2` / `pointer dx=8 dy=0 buttons=00` / `PASS pointer dx=8` /
+`broker+2 clients PASS` / `done`，runner exit 0。键盘路径回归同样 PASS。
+
+2027-01-01 消费者切片：broker 下游 client 现在可作为文本消费者：client 0 拿到 root
+映射的共享页，按 `ones_hid_keymap_ascii` + shift 状态把按下的键映射成字符写回；
+root 在 client 退出后读回并记录 `xhci-hid: consumer text='A'`。QEMU 注入 `shift,a`
+实测 `press usage=e1` / `press usage=04 char='A'` / `release usage=04` /
+`consumer text='A'` / `broker+2 clients PASS` / `done`，runner exit 0；鼠标路径回归同样 PASS。
+
+
+2027-01-01 真机 xHCI / 双设备 monitor 切片：xHCI 发现改为扫描 class `0c/03/30` 的 PCI function（不再只匹配 QEMU `1b36:000d`），驱动 core 支持两个 device slot/上下文页并新增 Disable Slot 跳过非 HID；新增 `xhci-monitor`（`ONES_XHCI_MONITOR`）扫描所有 root port、枚举最多两个 HID、同时提交 EP1 interrupt IN 并按 event slot/TRB 分发，串口持续输出 `kbdstate` / `mousestate` 变化，同时写 COM1/COM2；启动时输出 PCI location、vendor id 和 caps（hccparams1/hcsparams2/dboff/rtsoff/scratchpad）。
+QEMU `qemu-xhci` + `usb-kbd` + `usb-mouse`（`ZERO_PRODUCTION_XHCI=both`）实测：`enumerated slot=1 proto=1 port=5`、`enumerated slot=2 proto=2 port=6`、`monitor ready`；QMP `shift,a` 输出 `kbdstate mod=02 keys=04,...` 等状态变化，鼠标注入 `5,0` 输出 `mousestate dx=5 dy=0 buttons=00`。ones 41 个 unittest、xHCI controller host 回归与 xhci-probe 构建通过。
+
+
+2027-01-01 真机 HID + MSI 切片：在真机（Intel Q270 xHCI `8086:a2af`，仅 MSI
+capability、无 MSI-X）上枚举 port 7/keyboard `1a2c:212a` 与 port 8/mouse
+`1c4f:0034`，实测 `kbdstate` / `mousestate` / 滚轮与按键按钮；修复了真机
+scratchpad 计数解析（34 页，高低位交换）、最大 slot 配置、port reset 清 PRC
+时误清 PED、复合键盘 HID 接口选择、boot mouse 4 字节滚轮报告和 DBOFF 0x3000
+MMIO 窗口。Zero 侧 `MSIX_ROUTE` 已支持 MSI-X → 单 vector MSI fallback，真机
+经 MSI 中断收到鼠标事件；ones 41 个 unittest、Zero 74/74 host unittest、
+QEMU xHCI keyboard/mouse 回归通过。真机验证使用临时 iGPU pass-through /
+RMRR-bypass 诊断内核；生产树已恢复 fail-closed，正式真机启动待 iGPU
+allowing domain（2a）完成。

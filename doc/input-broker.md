@@ -116,6 +116,14 @@ broker 支持一个"注入"源：任何持有相应 grant 的进程都可以往�
 
 ## 开工时的第一步（避免又搭空架子）
 
+> 2027-01-01：第二个真实输入源（USB HID）已落地，映射表第一步已实现：
+> `drivers/ps2/src/keymap_set2_to_hid.c` 把 Set 2 make code 转成 HID usage，
+> PS/2 keyboard 事件与 USB HID `boot_keyboard` 现在共用 HID usage 码空间；
+> 通用 broker 进程尚未实现；xHCI probe 里已有最小 broker 进程，状态机已抽到
+> `drivers/input/src/input_broker.{h,c}`，跨驱动事件记录见
+> `drivers/input/src/input_event.h`（24 字节）；PS/2 的 `ones_ps2_event_t`
+> 已改为该记录的 typedef 别名，USB HID 与 PS/2 共享同一线格式定义。
+
 先做**映射表与对拍照**，不做抽象：
 
 ```

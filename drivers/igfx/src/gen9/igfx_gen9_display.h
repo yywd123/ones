@@ -25,6 +25,7 @@ typedef struct igfx_gen9_display {
     /* GTT 条目指向的物理页必须低于 host bridge TOLUD；其上可能进入 MMIO
      * 空洞（GTT 表仍可能带 valid 位，但读写不产生 RAM 行为）。 */
     uint64_t ram_limit;
+    int64_t lease;
 } igfx_gen9_display_t;
 
 int igfx_gen9_display_open(const igfx_gen9_pci_device_t *gpu, igfx_gen9_display_t *out);

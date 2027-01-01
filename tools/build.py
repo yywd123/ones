@@ -74,7 +74,9 @@ def main():
                         help="igfx-probe: 自有 surface/GTT 分配 + 轮询式 vblank/flip 完成事件测试")
     parser.add_argument("--igfx-serial-next", action="store_true",
                         help="igfx-probe: 每步结果打到串口后等待一个字节再继续下一项")
-    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel", "igfx-probe"), default="initial")
+    parser.add_argument("--igfx-gpgpu", action="store_true",
+                        help="igfx-probe: 追加最小 Gen9 GPGPU dispatch（skeleton add1，1 组+4 组）")
+    parser.add_argument("--program", choices=("initial", "child-wait", "ipc-probe", "uacpi", "firmware-probe", "ps2-probe", "fb-probe", "fb-panel", "module-probe", "panel", "igfx-probe", "xhci-probe", "xhci-monitor"), default="initial")
     parser.add_argument("--module-lib", type=Path,
                         help="module-probe 的第三方静态库（已按 RX/R/RW 三段链接进去）")
     parser.add_argument("--bad-expectation", action="store_true")
@@ -148,7 +150,7 @@ def main():
     elif args.program == "ps2-probe":
         sources[2] = ROOT / "tests/ps2_probe/src/main.c"
         # child 直接复用生产控制器状态机与 PIO capability 适配层。
-        flags += ["-I" + str(ROOT / "drivers/ps2/src"), "-I" + str(ROOT / "runtime/src")]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src"), "-I" + str(ROOT / "drivers/input/src"), "-I" + str(ROOT / "runtime/src")]
         declared_private = [ROOT / "tests/ps2_probe/src/probe_boot.h"]
         child_sources = [ROOT / "tests/ps2_probe/src/child.c",
             ROOT / "tests/process_probe/src/child.ld",
@@ -157,6 +159,7 @@ def main():
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/decode.c",
             ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/keymap_set2_to_hid.c",
             ROOT / "drivers/ps2/src/pointer.c",
             ROOT / "drivers/ps2/src/driver.c",
             ROOT / "runtime/src/syscall.c"]
@@ -194,7 +197,8 @@ def main():
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "runtime/src/serial.c"]
         flags += ["-I" + str(ROOT / "runtime/src"),
-                  "-I" + str(ROOT / "drivers/ps2/src")]
+                  "-I" + str(ROOT / "drivers/ps2/src"),
+                  "-I" + str(ROOT / "drivers/input/src")]
         extra_children = [{
             "name": "module",
             "sources": [ROOT / "tests/module_panel/src/stub.c",
@@ -213,7 +217,10 @@ def main():
             ROOT / "drivers/igfx/src/gen9/igfx_gen9_display.c",
             ROOT / "drivers/igfx/src/gen9/igfx_gen9_modeset.c",
             ROOT / "drivers/igfx/src/gen9/igfx_gen9_edid.c",
-            ROOT / "drivers/igfx/src/gen9/igfx_gen9_surface.c"]
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_surface.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_gtt.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_rcs.c",
+            ROOT / "drivers/igfx/src/gen9/igfx_gen9_gpgpu.c"]
         flags += ["-I" + str(ROOT / "drivers/igfx/src"),
                   "-I" + str(ROOT / "drivers/igfx/src/gen9"),
                   "-I" + str(ROOT / "runtime/src")]
@@ -235,6 +242,20 @@ def main():
             flags += ["-DIGFX_PROBE_FLIP_EVENTS=1"]
         if args.igfx_serial_next:
             flags += ["-DIGFX_PROBE_SERIAL_NEXT=1"]
+        if args.igfx_gpgpu:
+            flags += ["-DIGFX_PROBE_GPGPU=1"]
+            declared_private = [ROOT / "tests/igfx_probe/src/igfx_add1_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_saxpy2_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_saxpy2_v4_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_saxpy2_v4x8_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_saxpy2_gs8_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_saxpy2_mt_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_slm_test_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_sgemm_naive2_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_sgemm_tile4x4_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_sgemm_slm_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_int8_dot_w_kernel.h",
+                               ROOT / "tests/igfx_probe/src/igfx_int8_dot_u4_kernel.h"]
     elif args.program == "fb-panel":
         # 交互式显存面板：同一条 PCI/DISPI/MMIO/PS-2 链路，但没有 guest 子进程
         # （不写统计页、不做断言），主循环永不退出。键盘解析复用生产解码器。
@@ -243,13 +264,44 @@ def main():
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/decode.c",
             ROOT / "drivers/ps2/src/keyboard.c",
+            ROOT / "drivers/ps2/src/keymap_set2_to_hid.c",
             ROOT / "drivers/ps2/src/keymap.c",
             ROOT / "drivers/ps2/src/pointer.c"]
-        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src"), "-I" + str(ROOT / "drivers/input/src")]
         # 点阵表是生成物（tools/gen_font.py 写到 fb_probe/src），不属于 ABI，
         # 也不在运行时/驱动树里：显式作为私有头声明，别放宽 include 审计。
         flags += ["-I" + str(ROOT / "tests/fb_probe/src")]
         declared_private = [ROOT / "tests/fb_probe/src/font8x16.h"]
+    elif args.program in ("xhci-probe", "xhci-monitor"):
+        # QEMU/真机 xHCI + usb-kbd/usb-mouse 的真实消费方：驱动核心复用 drivers/usb/xhci。
+        sources[2] = ROOT / "tests/xhci_probe/src/main.c"
+        sources += [ROOT / "drivers/usb/xhci/src/xhci_controller.c",
+            ROOT / "drivers/usb/xhci/src/xhci_desc.c",
+            ROOT / "drivers/usb/xhci/src/xhci_enum.c",
+            ROOT / "drivers/usb/hid/src/boot_keyboard.c"]
+        flags += ["-I" + str(ROOT / "drivers/usb/xhci/src"),
+                  "-I" + str(ROOT / "drivers/usb/hid/src"),
+                  "-I" + str(ROOT / "drivers/input/src"),
+                  "-I" + str(ROOT / "tests/xhci_probe/src"),
+                  "-I" + str(ROOT / "runtime/src")]
+        declared_private = [ROOT / "tests/xhci_probe/src/hid_probe_boot.h"]
+        if args.program == "xhci-monitor":
+            flags += ["-DONES_XHCI_MONITOR=1"]
+        extra_children = [] if args.program == "xhci-monitor" else [{
+            "name": "client",
+            "sources": [ROOT / "tests/xhci_probe/src/client.c",
+                ROOT / "tests/process_probe/src/child.ld",
+                ROOT / "tests/process_probe/src/start.S"],
+            "extra": [ROOT / "runtime/src/syscall.c",
+                ROOT / "drivers/usb/hid/src/boot_keyboard.c"],
+        }, {
+            "name": "broker",
+            "sources": [ROOT / "tests/xhci_probe/src/broker.c",
+                ROOT / "tests/process_probe/src/child.ld",
+                ROOT / "tests/process_probe/src/start.S"],
+            "extra": [ROOT / "runtime/src/syscall.c",
+                ROOT / "drivers/input/src/input_broker.c"],
+        }]
     elif args.program == "fb-probe":
         # 没有 guest 驱动子进程：PCI 事实、grant、显存绘制与指针中断都在 root 里。
         sources[2] = ROOT / "tests/fb_probe/src/main.c"
@@ -257,7 +309,7 @@ def main():
         sources += [ROOT / "drivers/ps2/src/ps2_capability.c",
             ROOT / "drivers/ps2/src/controller.c",
             ROOT / "drivers/ps2/src/pointer.c"]
-        flags += ["-I" + str(ROOT / "drivers/ps2/src")]
+        flags += ["-I" + str(ROOT / "drivers/ps2/src"), "-I" + str(ROOT / "drivers/input/src")]
         declared_private = [ROOT / "tests/fb_probe/src/fb_probe_boot.h"]
         # 唯一一个 guest：只读统计页，核对 root 写回的数字。
         child_sources = [ROOT / "tests/fb_probe/src/child.c",
@@ -283,7 +335,7 @@ def main():
     # 用 COM2 打日志的程序：serial.c 是它们的公共实现，没被别的分支加过就补上。
     serial_source = ROOT / "runtime/src/serial.c"
     if args.program in ("firmware-probe", "ps2-probe", "module-probe", "fb-probe",
-                        "panel", "igfx-probe") and serial_source not in sources:
+                        "panel", "igfx-probe", "xhci-probe", "xhci-monitor") and serial_source not in sources:
         sources.append(serial_source)
 
     children = []

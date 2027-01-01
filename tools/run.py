@@ -146,6 +146,8 @@ def main():
     parser.add_argument("--no-build", action="store_true", help="复用上次的 bundle")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
                         help="auto=有 /dev/kvm 就用 kvm（快），否则 tcg")
+    parser.add_argument("--xhci", action="store_true",
+                        help="给 QEMU 加 qemu-xhci + usb-kbd（xhci-probe 用）")
     parser.add_argument("--display", default="gtk,grab-on-hover=on",
                         help="QEMU display backend（默认 gtk 且悬停即抓指针；"
                              "PS/2 是相对坐标，不抓指针一碰窗口边缘就不动了）")
@@ -183,6 +185,10 @@ def main():
     ]
     if variant and "-vtd-deny-all" in variant:
         qemu += ["-device", "intel-iommu,aw-bits=39,intremap=off,caching-mode=off,device-iotlb=off"]
+    if args.xhci or args.program == "xhci-probe":
+        qemu += ["-device", "qemu-xhci,id=zero-xhci",
+                 "-device", "usb-kbd,bus=zero-xhci.0",
+                 "-fw_cfg", "name=opt/ovmf/X-PciMmio64Mb,string=0"]
     qemu += [
         "-display", args.display,
         "-chardev", f"file,id=serial0,path={serial}",

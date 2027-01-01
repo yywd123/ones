@@ -124,6 +124,7 @@ class Ps2PointerTests(unittest.TestCase):
                 subprocess.run(
                     [compiler, "-std=gnu2x", "-O1", "-Wall", "-Wextra", "-Werror",
                      "-I", str(ROOT / "drivers/ps2/src"),
+                         "-I", str(ROOT / "drivers/input/src"),
                      str(root / "harness.c"),
                      str(ROOT / "drivers/ps2/src/pointer.c"),
                      "-o", str(binary)],

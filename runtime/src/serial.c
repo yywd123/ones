@@ -58,8 +58,11 @@ void ones_serial_write(ones_serial_t *serial, const char *bytes, uint64_t length
 {
     if (!serial || serial->grant < 0 || !bytes)
         return;
-    for (uint64_t index = 0; index < length; index++)
+    for (uint64_t index = 0; index < length; index++) {
+        if (bytes[index] == '\n')
+            put_byte(serial, '\r');
         put_byte(serial, bytes[index]);
+    }
 }
 
 void ones_serial_write_dec(ones_serial_t *serial, uint64_t value)

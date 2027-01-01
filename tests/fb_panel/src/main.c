@@ -659,7 +659,7 @@ static int keyboard_sink(void *context, const ones_ps2_event_t *event)
         /* Esc：把指针送回中间（解码器只认 WASD/空格/Enter/Esc/方向键）。 */
         panel->hist[panel->hist_count % 4] = (uint8_t)(event->code & 0xFF);
         panel->hist_count++;
-        if (event->code == 0x76) {
+        if (event->code == 0x29) {
             panel->cursor_x = (int32_t)panel->surface.width / 2;
             panel->cursor_y = (int32_t)panel->surface.height / 2;
             panel->at_edge = 0;

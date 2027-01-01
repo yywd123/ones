@@ -41,6 +41,8 @@ DEVICE_HEADERS = PROCESS_HEADERS + (
     "zero/experimental/call_syscall.h",
     "zero/experimental/device.h",
     "zero/experimental/device_syscall.h",
+    "zero/experimental/device_lease.h",
+    "zero/experimental/device_lease_syscall.h",
     "zero/experimental/firmware_window.h",
     "zero/experimental/memory_slice.h",
     "zero/experimental/memory_slice_syscall.h",

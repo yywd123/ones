@@ -24,6 +24,11 @@ def main():
                         help="root 终止前抓一帧 framebuffer（PPM）")
     parser.add_argument("--send-mouse", default=None,
                         help="相对位移注入，格式 dx,dy（例如 8,0）；需要 kernel 侧 runner 支持")
+    parser.add_argument("--xhci", action="store_true",
+                        help="给 QEMU 加 qemu-xhci 和 USB HID 设备（xHCI HID probe 用）")
+    parser.add_argument("--xhci-device", choices=("keyboard", "mouse"),
+                        default="keyboard",
+                        help="配合 --xhci 选择 usb-kbd 或 usb-mouse")
     parser.add_argument("--send-keys", default=None,
                         help="按间隔注入 QMP send-key 的 qcode 列表，逗号分隔")
     parser.add_argument("--send-key-interval", type=float, default=1.0)
@@ -55,6 +60,9 @@ def main():
         target = args.screendump if args.screendump.is_absolute() \
             else output / args.screendump
         environment["ZERO_QEMU_SCREENDUMP"] = str(target)
+    if args.xhci:
+        environment["ZERO_PRODUCTION_XHCI"] = (
+            "mouse" if args.xhci_device == "mouse" else "1")
     if args.send_mouse:
         environment["ZERO_QEMU_SEND_MOUSE"] = args.send_mouse
     if args.send_keys:

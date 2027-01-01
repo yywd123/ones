@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <zero/abi.h>
 #include <zero/experimental/resource_grant.h>
+#include <zero/experimental/device_lease.h>
+#include <zero/experimental/device_lease_syscall.h>
 #include <zero/runtime.h>
 
 #define IGFX_GEN9_DISPLAY_BAR0_LENGTH UINT64_C(0x400000)
@@ -52,6 +54,23 @@ int igfx_gen9_display_open(const igfx_gen9_pci_device_t *gpu, igfx_gen9_display_
     out->mmio.space = -1;
     out->gtt.grant = -1;
     out->fb.grant = -1;
+    out->lease = -1;
+
+    uint64_t bdf = ZERO_EXPERIMENTAL_DEVICE_LEASE_BDF(0, gpu->bus,
+        gpu->device, gpu->function);
+    out->lease = zero_experimental_device_lease_open(bdf);
+    if (out->lease < 0)
+        return -10;
+    if (zero_experimental_device_lease_allow((uint64_t)out->lease) != 0) {
+        (void)zero_experimental_device_lease_revoke((uint64_t)out->lease);
+        out->lease = -1;
+        return -11;
+    }
+    if (zero_experimental_device_lease_arm((uint64_t)out->lease) != 0) {
+        (void)zero_experimental_device_lease_revoke((uint64_t)out->lease);
+        out->lease = -1;
+        return -12;
+    }
 
     int ret = igfx_mmio_open(gpu->bar0, IGFX_GEN9_DISPLAY_BAR0_LENGTH,
         (uintptr_t)IGFX_GEN9_DISPLAY_MMIO_VA, IGFX_GEN9_DISPLAY_PROT, &out->mmio);
@@ -114,6 +133,8 @@ void igfx_gen9_display_close(igfx_gen9_display_t *display)
 {
     if (!display)
         return;
+    if (display->lease >= 0)
+        (void)zero_experimental_device_lease_revoke((uint64_t)display->lease);
     if (display->fb.grant >= 0)
         (void)zero_cap_close((uint64_t)display->fb.grant);
     if (display->gtt.grant >= 0)
