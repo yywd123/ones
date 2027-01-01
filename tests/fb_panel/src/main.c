@@ -47,6 +47,9 @@
 #include "keymap.h"
 #include "pointer.h"
 #include "ps2_capability.h"
+#include <zero/experimental/device_syscall.h>
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/experimental/x86_64_syscall.h>
 
 /* VA 布局：ECAM / 显存两段，互不重叠也不碰 root 映像。 */
 #define ECAM_VA UINT64_C(0x40000000)
@@ -200,12 +203,6 @@ typedef struct fb_panel {
     uint64_t ready_ns;
 } fb_panel_t;
 
-static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
-                   uint64_t d, uint64_t e, uint64_t f)
-{
-    return zero_syscall6(number, a, b, c, d, e, f);
-}
-
 static __attribute__((noreturn)) void fail(uint64_t status)
 {
     process_exit(status);
@@ -214,7 +211,7 @@ static __attribute__((noreturn)) void fail(uint64_t status)
 
 static int64_t clock_ns(void)
 {
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         fail(100);
     return (int64_t)now;
@@ -688,8 +685,7 @@ static long create_grant(long space, uint16_t kind, uint64_t base,
         .length = length,
         .rights = rights,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-                  (uint64_t)space, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_create((uint64_t)space, &request);
 }
 
 static long mmio_map(long grant, uint64_t offset, uint64_t length,
@@ -704,21 +700,18 @@ static long mmio_map(long grant, uint64_t offset, uint64_t length,
         .target_virtual_address = target,
         .protections = protections,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_MMIO_MAP,
-                  (uint64_t)grant, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_mmio_map((uint64_t)grant, &request);
 }
 
 static long pio_read(long handle, uint64_t offset, uint32_t width)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ, (uint64_t)handle,
-                  offset, width, 0, 0, 0);
+    return zero_experimental_x86_64_pio_read((uint64_t)handle, offset, width);
 }
 
 static long pio_write(long handle, uint64_t offset, uint32_t width,
                       uint32_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE, (uint64_t)handle,
-                  offset, width, value, 0, 0);
+    return zero_experimental_x86_64_pio_write((uint64_t)handle, offset, width, value);
 }
 
 static long dispi_read_word(long grant, uint16_t index)
@@ -766,8 +759,7 @@ static int irq_wait(long grant, uint64_t deadline, int nonblock)
             ? ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_WAIT_NONBLOCK : 0,
         .deadline_ns = deadline,
     };
-    long waited = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
-        (uint64_t)grant, (uint64_t)&wait, 0, 0, 0, 0);
+    long waited = zero_experimental_device_irq_wait((uint64_t)grant, &wait);
     if (waited == 0)
         return WAIT_DELIVERED;
     if (waited == -SYSCALL_ETIMEDOUT || waited == -SYSCALL_EAGAIN)
@@ -830,9 +822,7 @@ static void handle_delivery(fb_panel_t *panel, ones_ps2_controller_t *controller
 {
     zero_experimental_resource_grant_irq_delivery_t delivery;
     __builtin_memset(&delivery, 0, sizeof(delivery));
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_DELIVERY_READ,
-            (uint64_t)grant, (uint64_t)&delivery, sizeof(delivery),
-            0, 0, 0) != 0)
+    if (zero_experimental_device_irq_delivery_read((uint64_t)grant, &delivery, sizeof(delivery), 0) != 0)
         fail(153);
     if (delivery.size != sizeof(delivery) || delivery.sequence == 0
             || delivery.flags != 0)
@@ -847,9 +837,7 @@ static void handle_delivery(fb_panel_t *panel, ones_ps2_controller_t *controller
 
     poll_controller(panel, controller, pointer, keyboard, 1);
 
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ACK, (uint64_t)grant,
-            delivery.sequence, 0, ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM,
-            0, 0) != 0)
+    if (zero_experimental_device_irq_ack((uint64_t)grant, delivery.sequence, ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM) != 0)
         fail(156);
     panel->acks++;
 }
@@ -920,12 +908,11 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (zero_experimental_pci_window_unmap(window, ECAM_VA, ECAM_MAP_BYTES)
             != 0)
         fail(109);
-    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)window, 0, 0, 0, 0, 0))
+    if (zero_cap_close((uint64_t)window))
         fail(109);
 
     /* ---- 2. DISPI：真实显示模式（xres/yres/bpp）---- */
-    long pio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    long pio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO);
     if (pio_space < 0)
         fail(110);
     long dispi_grant = create_grant(pio_space,
@@ -975,8 +962,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(114);
 
     /* ---- 3. MMIO grant：只申请真正要写的那一段显存 ---- */
-    long mmio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO, 0, 0, 0, 0, 0);
+    long mmio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO);
     if (mmio_space < 0)
         fail(120);
     long fb_grant = create_grant(mmio_space,
@@ -1001,8 +987,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK);
     if (status_grant < 0)
         fail(141);
-    long irq_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, 0, 0, 0, 0, 0);
+    long irq_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ);
     if (irq_space < 0)
         fail(142);
     long keyboard_irq = create_grant(irq_space,
@@ -1036,11 +1021,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(150 + (uint64_t)(-init));
     if (ones_ps2_flush(&controller) != 0)
         fail(158);
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ARM, (uint64_t)keyboard_irq,
-            0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_device_irq_arm((uint64_t)keyboard_irq) != 0)
         fail(159);
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ARM, (uint64_t)pointer_irq,
-            0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_device_irq_arm((uint64_t)pointer_irq) != 0)
         fail(159);
 
     /* ---- 5. 面板状态 ---- */

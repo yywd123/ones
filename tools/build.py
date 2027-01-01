@@ -268,6 +268,7 @@ def main():
         sources[2] = ROOT / "tests/process_probe/src/parent.c"
         child_sources = [ROOT / "tests/process_probe/src/child.c", ROOT / "tests/process_probe/src/child.ld",
             ROOT / "tests/process_probe/src/start.S"]
+        child_extra = [ROOT / "runtime/src/syscall.c"]
         if args.program == "ipc-probe":
             flags += ["-DONES_IPC_PROBE=1"]
             if args.peer_waiter:

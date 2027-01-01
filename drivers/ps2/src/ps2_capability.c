@@ -1,6 +1,7 @@
 #include "ps2_capability.h"
 
 #include <zero/experimental/x86_64.h>
+#include <zero/experimental/x86_64_syscall.h>
 #include <zero/runtime.h>
 #include <zero/experimental/execution.h>
 
@@ -20,8 +21,7 @@ static int capability_read(uint16_t port, uint8_t *out, void *opaque)
     uint64_t handle = handle_for(context, port);
     if (!out || !handle)
         return -1;
-    long ret = zero_syscall6(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ,
-        handle, 0, 1, 0, 0, 0);
+    long ret = zero_experimental_x86_64_pio_read(handle, 0, 1);
     if (ret < 0)
         return (int)ret;
     *out = (uint8_t)ret;
@@ -34,8 +34,7 @@ static int capability_write(uint16_t port, uint8_t value, void *opaque)
     uint64_t handle = handle_for(context, port);
     if (!handle)
         return -1;
-    long ret = zero_syscall6(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE,
-        handle, 0, 1, value, 0, 0);
+    long ret = zero_experimental_x86_64_pio_write(handle, 0, 1, value);
     return ret < 0 ? (int)ret : 0;
 }
 

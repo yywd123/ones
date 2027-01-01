@@ -6,19 +6,50 @@ import json
 from pathlib import Path
 import subprocess
 
-PROCESS_HEADERS = ("zero/experimental/clock.h", "zero/experimental/execution.h",
-    "zero/abi.h", "zero/experimental/construction.h", "zero/experimental/memory_object.h",
-    "zero/experimental/capability.h", "zero/experimental/wait.h",
-    "zero/experimental/x86_64.h")
-FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/runtime.h",
-    "zero/experimental/firmware_window.h")
-HEADERS = FIRMWARE_HEADERS
-IPC_HEADERS = PROCESS_HEADERS + ("zero/experimental/endpoint.h",)
-DEVICE_HEADERS = PROCESS_HEADERS + ("zero/experimental/device.h",
+PROCESS_HEADERS = (
+    "zero/abi.h",
+    "zero/runtime.h",
+    "zero/experimental/capability.h",
+    "zero/experimental/capability_syscall.h",
+    "zero/experimental/clock.h",
+    "zero/experimental/clock_syscall.h",
+    "zero/experimental/construction.h",
+    "zero/experimental/construction_syscall.h",
     "zero/experimental/endpoint.h",
-    "zero/experimental/firmware_window.h", "zero/experimental/pci_window.h",
+    "zero/experimental/endpoint_syscall.h",
+    "zero/experimental/execution.h",
+    "zero/experimental/execution_syscall.h",
+    "zero/experimental/memory_object.h",
+    "zero/experimental/memory_object_syscall.h",
     "zero/experimental/resource_grant.h",
-    "zero/runtime.h")
+    "zero/experimental/resource_grant_syscall.h",
+    "zero/experimental/wait.h",
+    "zero/experimental/wait_syscall.h",
+    "zero/experimental/x86_64.h",
+    "zero/experimental/x86_64_syscall.h",
+)
+FIRMWARE_HEADERS = PROCESS_HEADERS + ("zero/experimental/firmware_window.h",)
+HEADERS = FIRMWARE_HEADERS
+IPC_HEADERS = PROCESS_HEADERS + (
+    "zero/experimental/call.h",
+    "zero/experimental/call_syscall.h",
+    "zero/experimental/memory_slice.h",
+    "zero/experimental/memory_slice_syscall.h",
+)
+DEVICE_HEADERS = PROCESS_HEADERS + (
+    "zero/experimental/call.h",
+    "zero/experimental/call_syscall.h",
+    "zero/experimental/device.h",
+    "zero/experimental/device_syscall.h",
+    "zero/experimental/firmware_window.h",
+    "zero/experimental/memory_slice.h",
+    "zero/experimental/memory_slice_syscall.h",
+    "zero/experimental/pci_window.h",
+    "zero/experimental/resource_grant.h",
+    "zero/experimental/resource_grant_syscall.h",
+    "zero/experimental/x86_64.h",
+    "zero/experimental/x86_64_syscall.h",
+)
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()

@@ -150,7 +150,7 @@ void uacpi_kernel_free(void *ptr)
 
 uacpi_u64 uacpi_kernel_get_nanoseconds_since_boot(void)
 {
-    int64_t now = zero_syscall6(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    int64_t now = zero_clock_monotonic();
     return now > 0 ? (uacpi_u64)now : 0;
 }
 

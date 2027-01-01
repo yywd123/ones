@@ -14,6 +14,7 @@
 #include "driver.h"
 #include "event.h"
 #include "probe_boot.h"
+#include <zero/experimental/endpoint_syscall.h>
 
 typedef struct probe_sink {
     uint64_t handle;
@@ -42,8 +43,7 @@ static int deliver(void *opaque, const ones_ps2_event_t *event)
         (uint32_t)__builtin_offsetof(event_message_t, event);
     message.descriptor.inline_length = sizeof(ones_ps2_event_t);
     message.event = *event;
-    if (zero_syscall6(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SEND, sink->handle,
-            (uint64_t)&message, 0, 0, 0, 0) != 0)
+    if (zero_experimental_endpoint_send(sink->handle, &message.descriptor) != 0)
         return -1;
     ps2_probe_sink_state_t *state = sink->state;
     if (event->kind == ONES_PS2_EVENT_KIND_KEY) {

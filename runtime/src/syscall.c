@@ -2,10 +2,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <zero/abi.h>
-#include <zero/experimental/execution.h>
-#include <zero/experimental/memory_object.h>
-
 int64_t zero_syscall6(uint64_t number, uint64_t argument0,
         uint64_t argument1, uint64_t argument2, uint64_t argument3,
         uint64_t argument4, uint64_t argument5)
@@ -23,29 +19,12 @@ int64_t zero_syscall6(uint64_t number, uint64_t argument0,
     return (int64_t)rax;
 }
 
-__attribute__((noreturn)) void process_exit(uint64_t status)
-{
-    (void)zero_syscall6(SYSCALL_PROCESS_EXIT, status, 0, 0, 0, 0, 0);
-    __builtin_trap();
-}
-
 void *memcpy(void *destination, const void *source, size_t size)
 {
     uint8_t *out = destination;
     const uint8_t *in = source;
     for (size_t i = 0; i < size; i++) out[i] = in[i];
     return destination;
-}
-
-int64_t zero_memory_create(uint64_t size, uint64_t rights, uint64_t flags)
-{
-    return zero_syscall6(SYSCALL_MEMORY_CREATE, size, rights, flags, 0, 0, 0);
-}
-
-int64_t zero_memory_map(uint64_t memory, uintptr_t address, uint64_t protections)
-{
-    return zero_syscall6(SYSCALL_MEMORY_MAP, memory, address, protections,
-        0, 0, 0);
 }
 
 int memcmp(const void *left, const void *right, size_t size)

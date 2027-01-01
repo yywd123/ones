@@ -3,6 +3,7 @@
 #include <zero/abi.h>
 #include <zero/experimental/firmware_window.h>
 #include <zero/experimental/resource_grant.h>
+#include <zero/experimental/resource_grant_syscall.h>
 #include <zero/runtime.h>
 
 #define IGFX_PAGE_SIZE 4096u
@@ -91,9 +92,8 @@ static int map_firmware_window(uint64_t fw_handle, uint32_t fw_region_count,
 static int map_mmio_grant(uint64_t physical, uint64_t length,
         uintptr_t target_va, mapped_range_t *out)
 {
-    long space = zero_syscall6(
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO, 0, 0, 0, 0, 0);
+    long space = zero_experimental_resource_grant_root_open(
+        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO);
     if (space < 0)
         return -1;
 
@@ -105,12 +105,10 @@ static int map_mmio_grant(uint64_t physical, uint64_t length,
         .length = length,
         .rights = ZERO_EXPERIMENTAL_RESOURCE_GRANT_MMIO_RIGHT_MASK,
     };
-    long grant = zero_syscall6(
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-        (uint64_t)space, (uint64_t)&create, 0, 0, 0, 0);
+    long grant = zero_experimental_resource_grant_create(
+        (uint64_t)space, &create);
     if (grant < 0) {
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE, (uint64_t)space,
-            0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)space);
         return -2;
     }
 
@@ -123,14 +121,10 @@ static int map_mmio_grant(uint64_t physical, uint64_t length,
         .target_virtual_address = target_va,
         .protections = ZERO_EXPERIMENTAL_RESOURCE_GRANT_PROT_READ,
     };
-    long mapped = zero_syscall6(
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_MMIO_MAP,
-        (uint64_t)grant, (uint64_t)&map, 0, 0, 0, 0);
+    long mapped = zero_experimental_resource_grant_mmio_map(grant, &map);
     if (mapped != 0) {
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE, (uint64_t)grant,
-            0, 0, 0, 0, 0);
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE, (uint64_t)space,
-            0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)grant);
+        (void)zero_cap_close((uint64_t)space);
         return -3;
     }
 

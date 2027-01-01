@@ -63,7 +63,7 @@ static int reserve(uint64_t bytes, uint64_t va, uint64_t *out_memory)
     if (memory < 0)
         return -1;
     if (zero_memory_map((uint64_t)memory, va, MEMORY_PROT_READ | MEMORY_PROT_WRITE)) {
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE, (uint64_t)memory, 0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)memory);
         return -1;
     }
     stats.committed += bytes;
@@ -175,8 +175,8 @@ void ones_release(void *pointer)
     stats.in_use -= prefix->bytes;
     /* 先抹掉标记再解映射：反过来的话下一次 free 会读到一个已经不在的页。 */
     trailer->magic = 0;
-    (void)zero_syscall6(SYSCALL_MEMORY_UNMAP, memory, 0, 0, 0, 0, 0);
-    (void)zero_syscall6(SYSCALL_CAP_CLOSE, memory, 0, 0, 0, 0, 0);
+    (void)zero_memory_unmap(memory);
+    (void)zero_cap_close(memory);
     stats.committed -= map_len;
 }
 

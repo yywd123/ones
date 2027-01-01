@@ -3,8 +3,11 @@
 #include <zero/abi.h>
 #include <zero/experimental/clock.h>
 #include <zero/experimental/device.h>
+#include <zero/experimental/device_syscall.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/resource_grant.h>
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/runtime.h>
 
 #include "controller.h"
 #include "ps2_capability.h"
@@ -19,23 +22,11 @@
  */
 #define ONES_PS2_MAX_BYTES_PER_DELIVERY 127u
 
-static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
-                   uint64_t d, uint64_t e, uint64_t f)
-{
-    register uint64_t fourth asm("r10") = d;
-    register uint64_t fifth asm("r8") = e;
-    register uint64_t sixth asm("r9") = f;
-    asm volatile("int $0x80" : "+a"(number) : "D"(a), "S"(b), "d"(c),
-                 "r"(fourth), "r"(fifth), "r"(sixth)
-                 : "rcx", "r11", "memory");
-    return (long)number;
-}
-
 static void port_lock(volatile uint32_t *lock)
 {
     while (__atomic_exchange_n(lock, 1u, __ATOMIC_ACQUIRE) != 0) {
         /* 单核上持锁方需要被调度回来才能释放，所以自旋里不能占满时间片。 */
-        (void)invoke(SYSCALL_THREAD_YIELD, 0, 0, 0, 0, 0, 0);
+        (void)zero_thread_yield();
     }
 }
 
@@ -77,8 +68,8 @@ static int drain_port(ones_ps2_driver_shared_t *shared,
 
 static int ack(uint64_t handle, uint64_t sequence, uint32_t flags)
 {
-    return invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ACK, handle,
-        sequence, 0, flags, 0, 0) == 0 ? 0 : -1;
+    return zero_experimental_device_irq_ack(handle, sequence, flags) == 0
+        ? 0 : -1;
 }
 
 /* 键盘角色：初始化控制器（打开 AUX + 两路中断 + 扫描 + 上报）并排空。 */
@@ -116,12 +107,12 @@ static int wait_initialized(ones_ps2_driver_shared_t *shared, uint64_t deadline)
             int64_t status = shared->init_status;
             return status >= 0 ? -1 : (int)status;
         }
-        long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+        long now = zero_clock_monotonic();
         if (now < 0)
             return -2;
         if ((uint64_t)now >= deadline)
             return -3;
-        (void)invoke(SYSCALL_THREAD_YIELD, 0, 0, 0, 0, 0, 0);
+        (void)zero_thread_yield();
     }
 }
 
@@ -157,7 +148,7 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
     ones_ps2_driver_shared_t *shared =
         (ones_ps2_driver_shared_t *)(uintptr_t)boot->shared_va;
 
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         return 42;
     uint64_t deadline = (uint64_t)now + boot->wait_budget_ns;
@@ -180,8 +171,7 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
             return 100 + (uint64_t)(-ret);
     }
 
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ARM,
-            irq, 0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_device_irq_arm(irq) != 0)
         return 43;
 
     unsigned spurious = 0;
@@ -196,7 +186,7 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
                 && client->done(client->context, ONES_PS2_ROLE_POINTER))
             return 0;
 
-        long clock = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+        long clock = zero_clock_monotonic();
         if (clock < 0)
             return 42;
         if ((uint64_t)clock >= deadline) {
@@ -211,8 +201,7 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
         request.size = sizeof(request);
         request.epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH;
         request.deadline_ns = deadline;
-        long waited = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
-            irq, (uint64_t)&request, 0, 0, 0, 0);
+        long waited = zero_experimental_device_irq_wait(irq, &request);
         if (waited == -SYSCALL_ETIMEDOUT) {
             /* 回到循环顶部：要么只是到了预算，要么另一侧此刻已经满足。 */
             continue;
@@ -224,8 +213,8 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
         zero_experimental_resource_grant_irq_delivery_t delivery;
         __builtin_memset(&delivery, 0, sizeof(delivery));
         /* grant 侧 DELIVERY_READ 成功时返回 0（不是字节数），记录形状按字段核。 */
-        long read = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_DELIVERY_READ,
-            irq, (uint64_t)&delivery, sizeof(delivery), 0, 0, 0);
+        long read = zero_experimental_device_irq_delivery_read(
+            irq, &delivery, sizeof(delivery), 0);
         if (read != 0) {
             /*
              * 这里的 -EAGAIN 只表示"这次投递的序号已经被用过了"：grant 的 ACK 把
@@ -238,8 +227,7 @@ uint64_t ones_ps2_driver_thread(const ones_ps2_driver_boot_t *boot,
                 .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
                 .flags = ZERO_EXPERIMENTAL_RESOURCE_GRANT_IRQ_WAIT_NONBLOCK,
             };
-            long again = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
-                irq, (uint64_t)&probe, 0, 0, 0, 0);
+            long again = zero_experimental_device_irq_wait(irq, &probe);
             if (again == 0) return 76;
             if (again == -SYSCALL_EAGAIN) return 77;
             return again < 0 ? 0x200 + (uint64_t)(-again) : 78;

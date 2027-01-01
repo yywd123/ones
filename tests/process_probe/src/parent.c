@@ -4,35 +4,31 @@
 #include <zero/experimental/clock.h>
 #include <zero/experimental/execution.h>
 #include <zero/experimental/wait.h>
+#include <zero/runtime.h>
+#include <zero/experimental/construction_syscall.h>
+#include <zero/experimental/wait_syscall.h>
 #include "bundle_member.h"
 #include "elf_loader.h"
 #ifdef ONES_IPC_PROBE
 #include <zero/experimental/endpoint.h>
+#include <zero/experimental/endpoint_syscall.h>
 #endif
 
 static ones_bundle_member_t child_member;
 
-static long invoke(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    register uint64_t fourth asm("r10") = d;
-    register uint64_t fifth asm("r8") = 0;
-    asm volatile("int $0x80" : "+a"(n) : "D"(a), "S"(b), "d"(c),
-        "r"(fourth), "r"(fifth) : "rcx", "r11", "memory");
-    return (long)n;
-}
-
 static __attribute__((noreturn)) void fail(unsigned status, long process) {
     if (process > 0) {
-        invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_TERMINATE, process, status, 0, 0);
-        long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0);
+        zero_experimental_construction_process_terminate(process, status);
+        long now = zero_clock_monotonic();
         if (now >= 0) {
             zero_experimental_wait_process_wait_descriptor_t wait = {
                 .size = sizeof(wait), .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
                 .deadline_ns = (uint64_t)now + UINT64_C(1000000000),
             };
-            invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, process, (uint64_t)&wait, 0, 0);
+            zero_experimental_wait_process_wait(process, &wait);
         }
     }
-    invoke(SYSCALL_PROCESS_EXIT, status, 0, 0, 0);
+    process_exit(status);
     __builtin_trap();
 }
 
@@ -62,8 +58,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
                 | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE | CAP_RIGHT_CLOSE,
             .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
         };
-        long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
-            (uint64_t)&create, 0, 0, 0);
+        long process = zero_experimental_construction_process_create(&create);
         if (process < 0) fail(102, 0);
 #ifdef ONES_IPC_PROBE
         zero_experimental_endpoint_create_descriptor_t endpoint_create = {
@@ -81,25 +76,22 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         /* 只读观察登记需要 INSPECT 权；lifetime owner 是另一件事（要 BIND_LIFETIME）。 */
         endpoint_create.rights |= ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_INSPECT;
 #endif
-        long request_endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE, (uint64_t)&endpoint_create, 0, 0, 0);
-        long reply_endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE, (uint64_t)&endpoint_create, 0, 0, 0);
+        long request_endpoint = zero_experimental_endpoint_create(&endpoint_create);
+        long reply_endpoint = zero_experimental_endpoint_create(&endpoint_create);
         if (request_endpoint < 0 || reply_endpoint < 0) fail(111, process);
         uint64_t request_rights = ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_RECEIVE | CAP_RIGHT_CLOSE;
 #ifdef ONES_BAD_RIGHTS
         request_rights |= ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND;
 #endif
-        long child_request = invoke(SYSCALL_CAP_DERIVE, request_endpoint, process, request_rights, 0);
-        long child_reply = invoke(SYSCALL_CAP_DERIVE, reply_endpoint, process,
-            ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND | CAP_RIGHT_CLOSE, 0);
+        long child_request = zero_cap_derive(request_endpoint, process, request_rights, 0, 0);
+        long child_reply = zero_cap_derive(reply_endpoint, process, ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND | CAP_RIGHT_CLOSE, 0, 0);
         if (child_request < 0 || child_reply < 0) fail(112, process);
 #endif
-        long stack = invoke(SYSCALL_MEMORY_CREATE, 2 * ZERO_PAGE_SIZE,
-            CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0);
+        long stack = zero_memory_create(2 * ZERO_PAGE_SIZE, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
         uint64_t entry = 0;
         if (stack < 0 || elf_load((uint64_t)process, child_member.bytes,
                 child_member.size, &entry)) fail(103, process);
-        if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-                stack, process, 0x4800000, MEMORY_PROT_READ | MEMORY_PROT_WRITE)) fail(105, process);
+        if (zero_experimental_construction_memory_map_into_process(stack, process, 0x4800000, MEMORY_PROT_READ | MEMORY_PROT_WRITE)) fail(105, process);
         zero_experimental_construction_thread_create_request_t request = {
             .size = sizeof(request), .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
             .process = process, .instruction_pointer = entry,
@@ -112,9 +104,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         request.initial_argument0 = (uint64_t)child_request;
         request.initial_argument1 = (uint64_t)child_reply;
 #endif
-        long thread = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE, (uint64_t)&request, 0, 0, 0);
-        if (thread < 0 || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START, thread, 0, 0, 0)) fail(106, process);
-        long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0);
+        long thread = zero_experimental_construction_thread_create(&request);
+        if (thread < 0 || zero_experimental_construction_thread_start(thread)) fail(106, process);
+        long now = zero_clock_monotonic();
         if (now < 0) fail(107, process);
 #ifdef ONES_PEER_DEATH_WAITER
         zero_experimental_endpoint_receive_descriptor_t death_receive = {
@@ -122,8 +114,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             .flags = ZERO_EXPERIMENTAL_ENDPOINT_OP_WAIT,
             .deadline_ns = (uint64_t)now + UINT64_C(3000000000),
         };
-        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_RECEIVE, reply_endpoint,
-                (uint64_t)&death_receive, 0, 0) !=
+        if (zero_experimental_endpoint_receive(reply_endpoint, &death_receive) !=
 #ifdef ONES_BAD_PEER_WAITER
                 -SYSCALL_EAGAIN
 #else
@@ -149,10 +140,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             waiter = (zero_experimental_endpoint_inspect_descriptor_t) {
                 .size = sizeof(waiter), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
             };
-            if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_INSPECT, request_endpoint,
-                    (uint64_t)&waiter, 0, 0)) fail(120, process);
+            if (zero_experimental_endpoint_inspect(request_endpoint, &waiter)) fail(120, process);
             if (waiter.receive_waiter_count == 1) registered = 1;
-            else invoke(SYSCALL_THREAD_YIELD, 0, 0, 0, 0);
+            else zero_thread_yield();
         }
         if (!registered) fail(120, process);
 #ifdef ONES_BAD_REGISTRATION_PROBE
@@ -160,7 +150,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         if (waiter.receive_waiter_count != 0) fail(122, process);
 #endif
 #endif
-        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SEND, request_endpoint, (uint64_t)&send, 0, 0)) fail(113, process);
+        if (zero_experimental_endpoint_send(request_endpoint, &send)) fail(113, process);
 
 #ifndef ONES_PEER_DEATH
         zero_experimental_endpoint_receive_descriptor_t receive = {
@@ -168,13 +158,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             .flags = ZERO_EXPERIMENTAL_ENDPOINT_OP_WAIT,
             .deadline_ns = (uint64_t)now + UINT64_C(3000000000),
         };
-        long received = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_RECEIVE, reply_endpoint, (uint64_t)&receive, 0, 0);
+        long received = zero_experimental_endpoint_receive(reply_endpoint, &receive);
         if (received != 0) {
             zero_experimental_wait_process_wait_descriptor_t early_wait = {
                 .size = sizeof(early_wait), .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
                 .flags = ZERO_EXPERIMENTAL_WAIT_PROCESS_WAIT_NONBLOCK,
             };
-            if (invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, process, (uint64_t)&early_wait, 0, 0) == 0
+            if (zero_experimental_wait_process_wait(process, &early_wait) == 0
                 && early_wait.exit_record.reason == ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
                 && early_wait.exit_record.status == 204) fail(117, process);
             fail(114, process);
@@ -190,8 +180,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         waiter = (zero_experimental_endpoint_inspect_descriptor_t) {
             .size = sizeof(waiter), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
         };
-        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_INSPECT, request_endpoint,
-                (uint64_t)&waiter, 0, 0)) fail(121, process);
+        if (zero_experimental_endpoint_inspect(request_endpoint, &waiter)) fail(121, process);
         if (waiter.receive_waiter_count !=
 #ifdef ONES_BAD_WAITER_PROBE
                 1
@@ -207,7 +196,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
             .size = sizeof(wait), .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
             .deadline_ns = (uint64_t)now + UINT64_C(3000000000),
         };
-        if (invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, process, (uint64_t)&wait, 0, 0)
+        if (zero_experimental_wait_process_wait(process, &wait)
             || wait.exit_record.record_size != sizeof(wait.exit_record)
             || wait.exit_record.record_version != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_RECORD_VERSION
             || wait.exit_record.reason != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
@@ -224,8 +213,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
         zero_experimental_endpoint_inspect_descriptor_t inspect = {
             .size = sizeof(inspect), .version = ZERO_EXPERIMENTAL_ENDPOINT_ABI_EPOCH,
         };
-        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_INSPECT, reply_endpoint,
-                (uint64_t)&inspect, 0, 0)
+        if (zero_experimental_endpoint_inspect(reply_endpoint, &inspect)
             || inspect.lifecycle !=
 #ifdef ONES_BAD_PEER_DEATH
                 ZERO_EXPERIMENTAL_ENDPOINT_LIFECYCLE_LIVE
@@ -242,17 +230,15 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes) {
 #endif
         long handles[] = { thread, stack, process };
 #ifdef ONES_IPC_PROBE
-        if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SHUTDOWN, request_endpoint,
-                ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND | ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_RECEIVE, 0, 0)
-            || invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SHUTDOWN, reply_endpoint,
-                ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND | ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_RECEIVE, 0, 0)
-            || invoke(SYSCALL_CAP_CLOSE, request_endpoint, 0, 0, 0)
-            || invoke(SYSCALL_CAP_CLOSE, reply_endpoint, 0, 0, 0)) fail(116, 0);
+        if (zero_experimental_endpoint_shutdown(request_endpoint, ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND | ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_RECEIVE)
+            || zero_experimental_endpoint_shutdown(reply_endpoint, ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND | ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_RECEIVE)
+            || zero_cap_close(request_endpoint)
+            || zero_cap_close(reply_endpoint)) fail(116, 0);
 #endif
         for (unsigned i = 0; i < sizeof(handles) / sizeof(handles[0]); ++i)
-            if (invoke(SYSCALL_CAP_CLOSE, handles[i], 0, 0, 0)) fail(110, 0);
+            if (zero_cap_close(handles[i])) fail(110, 0);
         /* WAIT不证明最终回收；成功close也不提升为净页证据。 */
     }
-    invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0);
+    zero_thread_exit();
     __builtin_trap();
 }

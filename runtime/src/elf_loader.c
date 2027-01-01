@@ -12,12 +12,10 @@
 #include <zero/experimental/capability.h>
 #include <zero/experimental/construction.h>
 #include <zero/experimental/memory_object.h>
+#include <zero/experimental/construction_syscall.h>
+#include <zero/runtime.h>
 
 #include "elf_loader.h"
-
-int64_t zero_syscall6(uint64_t number, uint64_t argument0,
-        uint64_t argument1, uint64_t argument2, uint64_t argument3,
-        uint64_t argument4, uint64_t argument5);
 
 
 #define ELF_PT_LOAD 1u
@@ -144,7 +142,7 @@ int elf_plan(const uint8_t *image, uint64_t image_bytes, elf_plan_t *out)
 
 static long capacity_close(uint64_t capability)
 {
-    return zero_syscall6(SYSCALL_CAP_CLOSE, capability, 0, 0, 0, 0, 0);
+    return zero_cap_close(capability);
 }
 
 long elf_load(uint64_t target_process, const uint8_t *image,
@@ -155,23 +153,21 @@ long elf_load(uint64_t target_process, const uint8_t *image,
         return -1;
     for (uint32_t index = 0; index < plan.segment_count; index++) {
         const elf_segment_t *segment = &plan.segments[index];
-        long object = zero_syscall6(SYSCALL_MEMORY_CREATE, segment->memory_bytes,
-                                    CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_SEAL
-                                        | CAP_RIGHT_CLOSE,
-                                    0, 0, 0, 0);
+        long object = zero_memory_create(segment->memory_bytes,
+                                         CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_MEMORY_SEAL
+                                             | CAP_RIGHT_CLOSE, 0);
         if (object < 0)
             return -2;
         /* 先映射进自己 RW 才能写字节；写完撤掉这层临时视图。 */
-        if (zero_syscall6(SYSCALL_MEMORY_MAP, (uint64_t)object, ELF_STAGING_VA,
-                          MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0) != 0) {
+        if (zero_memory_map((uint64_t)object, ELF_STAGING_VA,
+                            MEMORY_PROT_READ | MEMORY_PROT_WRITE) != 0) {
             (void)capacity_close((uint64_t)object);
             return -3;
         }
         volatile uint8_t *destination = (volatile uint8_t *)(uintptr_t)ELF_STAGING_VA;
         for (uint64_t copied = 0; copied < segment->file_bytes; copied++)
             destination[copied] = image[segment->file_offset + copied];
-        if (zero_syscall6(SYSCALL_MEMORY_UNMAP, (uint64_t)object, 0, 0, 0, 0, 0)
-                != 0) {
+        if (zero_memory_unmap((uint64_t)object) != 0) {
             (void)capacity_close((uint64_t)object);
             return -4;
         }
@@ -181,15 +177,14 @@ long elf_load(uint64_t target_process, const uint8_t *image,
             seals |= MEMORY_SEAL_EXEC_FINAL;
         if (!(segment->protections & MEMORY_PROT_WRITE))
             seals |= MEMORY_SEAL_NO_WRITE;
-        if (seals && zero_syscall6(SYSCALL_MEMORY_SEAL, (uint64_t)object, 0,
-                                   segment->memory_bytes, seals, 0, 0) != 0) {
+        if (seals && zero_memory_seal((uint64_t)object, 0,
+                                      segment->memory_bytes, seals) != 0) {
             (void)capacity_close((uint64_t)object);
             return -5;
         }
-        if (zero_syscall6(
-                ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
+        if (zero_experimental_construction_memory_map_into_process(
                 (uint64_t)object, target_process, segment->virtual_address,
-                segment->protections, 0, 0) != 0) {
+                segment->protections) != 0) {
             (void)capacity_close((uint64_t)object);
             return -6;
         }

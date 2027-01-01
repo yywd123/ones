@@ -48,6 +48,11 @@ static ones_serial_t g_log;
 #include "fb_probe_boot.h"
 #include "pointer.h"
 #include "ps2_capability.h"
+#include <zero/experimental/construction_syscall.h>
+#include <zero/experimental/device_syscall.h>
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/experimental/wait_syscall.h>
+#include <zero/experimental/x86_64_syscall.h>
 
 /* VA 布局：ECAM / 记分页 / 显存 / child 各占一段，互不重叠也不碰 root 映像。 */
 #define ECAM_VA UINT64_C(0x40000000)
@@ -147,12 +152,6 @@ typedef struct fb_panel_state {
 } fb_panel_state_t;
 
 static const uint32_t row_rgb[3] = RGB_ROWS;
-
-static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
-                   uint64_t d, uint64_t e, uint64_t f)
-{
-    return zero_syscall6(number, a, b, c, d, e, f);
-}
 
 static __attribute__((noreturn)) void fail(uint64_t status)
 {
@@ -321,8 +320,7 @@ static long create_grant(long space, uint16_t kind, uint64_t base,
         .length = length,
         .rights = rights,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-                  (uint64_t)space, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_create((uint64_t)space, &request);
 }
 
 static long describe_grant(long grant)
@@ -331,8 +329,7 @@ static long describe_grant(long grant)
         .size = sizeof(description),
         .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_DESCRIBE,
-                  (uint64_t)grant, (uint64_t)&description, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_describe((uint64_t)grant, &description);
 }
 
 static long mmio_map(long grant, uint64_t offset, uint64_t length,
@@ -347,8 +344,7 @@ static long mmio_map(long grant, uint64_t offset, uint64_t length,
         .target_virtual_address = target,
         .protections = protections,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_MMIO_MAP,
-                  (uint64_t)grant, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_mmio_map((uint64_t)grant, &request);
 }
 
 static long mmio_unmap(long grant, uint64_t target, uint64_t length)
@@ -359,21 +355,18 @@ static long mmio_unmap(long grant, uint64_t target, uint64_t length)
         .target_virtual_address = target,
         .length = length,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_MMIO_UNMAP,
-                  (uint64_t)grant, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_mmio_unmap((uint64_t)grant, &request);
 }
 
 static long pio_read(long handle, uint64_t offset, uint32_t width)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ, (uint64_t)handle,
-                  offset, width, 0, 0, 0);
+    return zero_experimental_x86_64_pio_read((uint64_t)handle, offset, width);
 }
 
 static long pio_write(long handle, uint64_t offset, uint32_t width,
                       uint32_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE, (uint64_t)handle,
-                  offset, width, value, 0, 0);
+    return zero_experimental_x86_64_pio_write((uint64_t)handle, offset, width, value);
 }
 
 /*
@@ -421,16 +414,14 @@ static long create_stats_reader(uint64_t quota_domain, uint64_t *out_identity)
             | CAP_RIGHT_CLOSE,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
     };
-    long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
-        (uint64_t)&create, 0, 0, 0, 0, 0);
+    long process = zero_experimental_construction_process_create(&create);
     if (process < 0)
         return process;
     zero_experimental_construction_process_inspect_descriptor_t inspect = {
         .size = sizeof(inspect),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
     };
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_INSPECT,
-               (uint64_t)process, (uint64_t)&inspect, 0, 0, 0, 0)
+    if (zero_experimental_construction_process_inspect((uint64_t)process, &inspect)
         || inspect.state != ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_STATE_INERT
         || inspect.process_identity == 0)
         return -1;
@@ -446,33 +437,24 @@ static void launch_stats_reader(long process, long stats_page,
     if (elf_load((uint64_t)process, child_member.bytes, child_member.size, &entry))
         fail(198);
 
-    long stack = invoke(SYSCALL_MEMORY_CREATE, CHILD_STACK_BYTES,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long stack = zero_memory_create(CHILD_STACK_BYTES, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (stack < 0
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               stack, (uint64_t)process, CHILD_STACK_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+        || zero_experimental_construction_memory_map_into_process(stack, (uint64_t)process, CHILD_STACK_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(199);
 
-    long boot_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long boot_memory = zero_memory_create(ZERO_PAGE_SIZE, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (boot_memory < 0
-        || invoke(SYSCALL_MEMORY_MAP, boot_memory, PARENT_BOOT_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
+        || zero_memory_map(boot_memory, PARENT_BOOT_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(199);
     for (unsigned i = 0; i < sizeof(*boot); i++)
         ((volatile unsigned char *)PARENT_BOOT_VA)[i] =
             ((const unsigned char *)boot)[i];
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               boot_memory, (uint64_t)process, CHILD_BOOT_VA, MEMORY_PROT_READ,
-               0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))
+    if (zero_experimental_construction_memory_map_into_process(boot_memory, (uint64_t)process, CHILD_BOOT_VA, MEMORY_PROT_READ)
+        || zero_memory_unmap(boot_memory))
         fail(199);
 
     /* 统计页就是那个同一份 memory object：只读装进 child，root 那侧仍是 RW。 */
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-            stats_page, (uint64_t)process, CHILD_STATS_VA, MEMORY_PROT_READ,
-            0, 0))
+    if (zero_experimental_construction_memory_map_into_process(stats_page, (uint64_t)process, CHILD_STATS_VA, MEMORY_PROT_READ))
         fail(199);
 
     zero_experimental_construction_thread_create_request_t thread = {
@@ -488,17 +470,15 @@ static void launch_stats_reader(long process, long stats_page,
         .initial_argument0 = CHILD_BOOT_VA,
         .initial_argument1 = 0,
     };
-    long handle = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE,
-        (uint64_t)&thread, 0, 0, 0, 0, 0);
+    long handle = zero_experimental_construction_thread_create(&thread);
     if (handle < 0
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START,
-               (uint64_t)handle, 0, 0, 0, 0, 0))
+        || zero_experimental_construction_thread_start((uint64_t)handle))
         fail(199);
 }
 
 static uint64_t wait_stats_reader(long process, uint64_t identity)
 {
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         fail(200);
     zero_experimental_wait_process_wait_descriptor_t wait = {
@@ -506,8 +486,7 @@ static uint64_t wait_stats_reader(long process, uint64_t identity)
         .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
         .deadline_ns = (uint64_t)now + UINT64_C(20000000000),
     };
-    if (invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, (uint64_t)process,
-            (uint64_t)&wait, 0, 0, 0, 0)
+    if (zero_experimental_wait_process_wait((uint64_t)process, &wait)
         || wait.exit_record.record_size != sizeof(wait.exit_record)
         || wait.exit_record.reason
             != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_REASON_NORMAL
@@ -582,12 +561,11 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (zero_experimental_pci_window_unmap(window, ECAM_VA, ECAM_MAP_BYTES)
             != 0)
         fail(109);
-    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)window, 0, 0, 0, 0, 0))
+    if (zero_cap_close((uint64_t)window))
         fail(109);
 
     /* ---- 2. DISPI：真实显示模式（xres/yres/bpp）---- */
-    long pio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    long pio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO);
     if (pio_space < 0)
         fail(110);
     if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
@@ -640,8 +618,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(114);
 
     /* ---- 3. MMIO grant：只申请真正要写的那一段显存 ---- */
-    long mmio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO, 0, 0, 0, 0, 0);
+    long mmio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO);
     if (mmio_space < 0)
         fail(120);
     long fb_grant = create_grant(mmio_space,
@@ -654,8 +631,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .size = sizeof(fb_description),
         .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
     };
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_DESCRIBE,
-            (uint64_t)fb_grant, (uint64_t)&fb_description, 0, 0, 0, 0) != 0)
+    if (zero_experimental_resource_grant_describe((uint64_t)fb_grant, &fb_description) != 0)
         fail(126);
     if (fb_description.kind != ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO
         || fb_description.base != bar_base
@@ -687,11 +663,9 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     surface.base = (volatile unsigned char *)(uintptr_t)FB_VA;
 
     /* ---- 4. 记分页：root 写，另一个进程读（同一 address space 只能映射一次）---- */
-    long stats_page = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long stats_page = zero_memory_create(ZERO_PAGE_SIZE, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (stats_page < 0
-        || invoke(SYSCALL_MEMORY_MAP, stats_page, STATS_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
+        || zero_memory_map(stats_page, STATS_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(130);
 
     /* ---- 5. PS/2 指针：PIO 两段 + IRQ 12 ---- */
@@ -705,8 +679,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK);
     if (status_grant < 0)
         fail(141);
-    long irq_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, 0, 0, 0, 0, 0);
+    long irq_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ);
     if (irq_space < 0)
         fail(142);
     long irq_grant = create_grant(irq_space,
@@ -733,8 +706,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(144 + (uint64_t)(-init));
     if (ones_ps2_flush(&controller) != 0)
         fail(150);
-    if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ARM, (uint64_t)irq_grant,
-            0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_device_irq_arm((uint64_t)irq_grant) != 0)
         fail(151);
 
     fb_panel_state_t panel;
@@ -746,7 +718,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     panel.cursor_x = panel.start_x;
     panel.cursor_y = panel.start_y;
 
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         fail(152);
 #if FB_EXPECT_MOUSE
@@ -766,8 +738,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
             .deadline_ns = deadline,
         };
-        long waited = invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_WAIT,
-            (uint64_t)irq_grant, (uint64_t)&wait, 0, 0, 0, 0);
+        long waited = zero_experimental_device_irq_wait((uint64_t)irq_grant, &wait);
         if (waited == -SYSCALL_ETIMEDOUT)
             break;
         if (waited != 0)
@@ -775,9 +746,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 
         zero_experimental_resource_grant_irq_delivery_t delivery;
         __builtin_memset(&delivery, 0, sizeof(delivery));
-        if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_DELIVERY_READ,
-                (uint64_t)irq_grant, (uint64_t)&delivery, sizeof(delivery),
-                0, 0, 0) != 0)
+        if (zero_experimental_device_irq_delivery_read((uint64_t)irq_grant, &delivery, sizeof(delivery), 0) != 0)
             fail(153);
         if (delivery.size != sizeof(delivery) || delivery.sequence == 0
                 || delivery.flags != 0)
@@ -799,9 +768,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
                 panel.dropped++; /* 我们没认领键盘：读到就丢，不留在缓冲里 */
         }
 
-        if (invoke(ZERO_EXPERIMENTAL_DEVICE_SYSCALL_IRQ_ACK,
-                (uint64_t)irq_grant, delivery.sequence, 0,
-                ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM, 0, 0) != 0)
+        if (zero_experimental_device_irq_ack((uint64_t)irq_grant, delivery.sequence, ZERO_EXPERIMENTAL_DEVICE_IRQ_ACK_REARM) != 0)
             fail(156);
 
         if (panel.redraw) {
@@ -917,31 +884,27 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
 #endif
 
     /* ---- 9. 撤销后置条件：有活映射时撤根 -EBUSY，UNMAP 之后才可撤 ---- */
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-            (uint64_t)mmio_space, 0, 0, 0, 0, 0) != -SYSCALL_EBUSY)
+    if (zero_experimental_resource_grant_release((uint64_t)mmio_space) != -SYSCALL_EBUSY)
         fail(191);
     if (mmio_unmap(fb_grant, FB_VA, fb_length) != 0)
         fail(192);
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-            (uint64_t)mmio_space, 0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_resource_grant_release((uint64_t)mmio_space) != 0)
         fail(193);
     if (describe_grant(fb_grant) != -SYSCALL_EKEYREVOKED)
         fail(194);
 
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-            (uint64_t)pio_space, 0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_resource_grant_release((uint64_t)pio_space) != 0)
         fail(195);
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-            (uint64_t)irq_space, 0, 0, 0, 0, 0) != 0)
+    if (zero_experimental_resource_grant_release((uint64_t)irq_space) != 0)
         fail(196);
 
-    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)fb_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)data_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)status_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)dispi_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)mmio_space, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
+    if (zero_cap_close((uint64_t)fb_grant)
+        || zero_cap_close((uint64_t)data_grant)
+        || zero_cap_close((uint64_t)status_grant)
+        || zero_cap_close((uint64_t)dispi_grant)
+        || zero_cap_close((uint64_t)irq_grant)
+        || zero_cap_close((uint64_t)mmio_space)
+        || zero_cap_close((uint64_t)irq_space))
         fail(197);
 
     /* 上面刚把 PIO 根空间 RELEASE 掉做撤销判据，日志授权跟着失效了：重开一份。 */
@@ -980,8 +943,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     cursor = append_text(cursor, "\n");
     emit(line, (uint64_t)(cursor - line));
     /* PIO 空间留到这句话之后：COM2 的写授权是从它派生的。 */
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0);
+    (void)zero_cap_close((uint64_t)pio_space);
 
-    (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
+    (void)zero_thread_exit();
     __builtin_trap();
 }

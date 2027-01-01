@@ -23,6 +23,8 @@
 #include "igfx_gen9_pci.h"
 #include "igfx_gen9_vbt.h"
 #include "serial.h"
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/experimental/x86_64_syscall.h>
 
 #define ECAM_VA UINT64_C(0x40000000)
 #define ECAM_BUSES 4u
@@ -34,12 +36,6 @@
  * 两个口都拿不到才算日志通道失败。 */
 static ones_serial_t g_log_com1 = { .grant = -1, .space = -1 };
 static ones_serial_t g_log_com2 = { .grant = -1, .space = -1 };
-
-static long invoke(uint64_t number, uint64_t a0, uint64_t a1, uint64_t a2,
-        uint64_t a3, uint64_t a4, uint64_t a5)
-{
-    return zero_syscall6(number, a0, a1, a2, a3, a4, a5);
-}
 
 static long pio_write_byte(long grant, uint64_t offset, uint8_t value);
 static long pio_read_byte(long grant, uint64_t offset);
@@ -160,14 +156,12 @@ static __attribute__((noreturn)) void fail(uint64_t code)
 
 static long pio_write_byte(long grant, uint64_t offset, uint8_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE,
-        (uint64_t)grant, offset, 1, value, 0, 0);
+    return zero_experimental_x86_64_pio_write((uint64_t)grant, offset, 1, value);
 }
 
 static long pio_read_byte(long grant, uint64_t offset)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ,
-        (uint64_t)grant, offset, 1, 0, 0, 0);
+    return zero_experimental_x86_64_pio_read((uint64_t)grant, offset, 1);
 }
 
 static long open_serial_port(long pio_space, uint16_t port, int configure,
@@ -181,8 +175,7 @@ static long open_serial_port(long pio_space, uint16_t port, int configure,
         .length = 8,
         .rights = ZERO_EXPERIMENTAL_RESOURCE_GRANT_PIO_RIGHT_MASK,
     };
-    long grant = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-        (uint64_t)pio_space, (uint64_t)&request, 0, 0, 0, 0);
+    long grant = zero_experimental_resource_grant_create((uint64_t)pio_space, &request);
     if (grant < 0)
         return grant;
     if (configure) {
@@ -203,8 +196,7 @@ static long open_serial_port(long pio_space, uint16_t port, int configure,
 
 static int open_log(void)
 {
-    long pio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    long pio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO);
     if (pio_space < 0)
         return -1;
     if (open_serial_port(pio_space, COM1_PORT, 1, &g_log_com1) < 0)
@@ -641,7 +633,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (zero_experimental_pci_window_unmap(window, ECAM_VA, ECAM_MAP_BYTES)
             != 0)
         fail(107);
-    if (invoke(SYSCALL_CAP_CLOSE, window, 0, 0, 0, 0, 0))
+    if (zero_cap_close(window))
         fail(107);
 
     log_text("probe: gpu=");

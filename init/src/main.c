@@ -12,6 +12,7 @@
 #include <zero/experimental/execution.h>
 #include <zero/experimental/construction.h>
 #include <zero/experimental/firmware_window.h>
+#include <zero/runtime.h>
 #ifdef ONES_UACPI
 #include <uacpi/namespace.h>
 #include <uacpi/uacpi.h>
@@ -21,7 +22,7 @@
 
 static __attribute__((noreturn)) void success_exit(void)
 {
-    (void)zero_syscall6(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
+    (void)zero_thread_exit();
     __builtin_trap();
 }
 

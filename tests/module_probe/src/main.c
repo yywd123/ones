@@ -24,6 +24,10 @@ static ones_serial_t g_log;
 
 #include "bundle_member.h"
 #include "elf_loader.h"
+#include <zero/experimental/construction_syscall.h>
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/experimental/wait_syscall.h>
+#include <zero/experimental/x86_64_syscall.h>
 
 #define MODULE_STACK_VA UINT64_C(0x1000000)
 #define MODULE_STACK_BYTES (16 * ZERO_PAGE_SIZE)
@@ -44,17 +48,10 @@ static ones_serial_t g_log;
 #define DISPI_PORT UINT64_C(0x1ce)
 #define DISPI_GRANT_BYTES UINT64_C(4)
 
-static long invoke(uint64_t number, uint64_t a0, uint64_t a1, uint64_t a2,
-                   uint64_t a3, uint64_t a4, uint64_t a5)
-{
-    return (long)zero_syscall6(number, a0, a1, a2, a3, a4, a5);
-}
-
 static __attribute__((noreturn)) void fail(uint64_t status, long process)
 {
     if (process > 0)
-        (void)invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_TERMINATE,
-                     (uint64_t)process, 0, 0, 0, 0, 0);
+        (void)zero_experimental_construction_process_terminate((uint64_t)process, 0);
     process_exit(status);
 }
 
@@ -69,8 +66,7 @@ static long create_grant(long space, uint16_t kind, uint64_t base,
         .length = length,
         .rights = rights,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-                  (uint64_t)space, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_create((uint64_t)space, &request);
 }
 
 static long mmio_map(long grant, uint64_t offset, uint64_t length,
@@ -85,21 +81,18 @@ static long mmio_map(long grant, uint64_t offset, uint64_t length,
         .target_virtual_address = target,
         .protections = protections,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_MMIO_MAP,
-                  (uint64_t)grant, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_mmio_map((uint64_t)grant, &request);
 }
 
 static long pio_read(long handle, uint64_t offset, uint32_t width)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_READ, (uint64_t)handle,
-                  offset, width, 0, 0, 0);
+    return zero_experimental_x86_64_pio_read((uint64_t)handle, offset, width);
 }
 
 static long pio_write(long handle, uint64_t offset, uint32_t width,
                       uint32_t value)
 {
-    return invoke(ZERO_EXPERIMENTAL_X86_64_SYSCALL_PIO_WRITE, (uint64_t)handle,
-                  offset, width, value, 0, 0);
+    return zero_experimental_x86_64_pio_write((uint64_t)handle, offset, width, value);
 }
 
 static long dispi_read_word(long grant, uint16_t index)
@@ -172,12 +165,11 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
         fail(207, 0);
     if (zero_experimental_pci_window_unmap(window, ECAM_VA, ECAM_MAP_BYTES) != 0)
         fail(208, 0);
-    if (invoke(SYSCALL_CAP_CLOSE, window, 0, 0, 0, 0, 0))
+    if (zero_cap_close(window))
         fail(208, 0);
 
     /* DISPI：真实显示模式。 */
-    long pio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    long pio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO);
     if (pio_space < 0)
         fail(210, 0);
     if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
@@ -208,7 +200,7 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
     if (xres < 320 || xres > 4096 || yres < 200 || yres > 2304
             || bits != 32 || enabled < 0 || (enabled & 1) == 0)
         fail(213, 0);
-    if (invoke(SYSCALL_CAP_CLOSE, (uint64_t)dispi_grant, 0, 0, 0, 0, 0))
+    if (zero_cap_close((uint64_t)dispi_grant))
         fail(214, 0);
 
     /* MMIO：只申请真正要写的那一段显存。 */
@@ -217,8 +209,7 @@ static uint64_t map_framebuffer(uint64_t bootstrap, uint32_t *out_width,
     uint64_t fb_length = (fb_bytes + ZERO_PAGE_SIZE - 1) & ~(ZERO_PAGE_SIZE - 1);
     if (fb_length == 0 || fb_length > FB_BAR_BYTES)
         fail(215, 0);
-    long mmio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO, 0, 0, 0, 0, 0);
+    long mmio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_MMIO);
     if (mmio_space < 0)
         fail(216, 0);
     long fb_grant = create_grant(mmio_space,
@@ -257,12 +248,10 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     (void)screen_bpp;
 
     /* 终端画布：一个内存对象，root 和模块各映射一份。 */
-    long canvas = invoke(SYSCALL_MEMORY_CREATE, TERM_BYTES,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long canvas = zero_memory_create(TERM_BYTES, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (canvas < 0)
         fail(220, 0);
-    if (invoke(SYSCALL_MEMORY_MAP, (uint64_t)canvas, TERM_VA,
-            MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
+    if (zero_memory_map((uint64_t)canvas, TERM_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(221, 0);
 
     zero_experimental_construction_process_create_descriptor_t create = {
@@ -276,8 +265,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
             | ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_RIGHT_TERMINATE,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
     };
-    long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
-                          (uint64_t)&create, 0, 0, 0, 0, 0);
+    long process = zero_experimental_construction_process_create(&create);
     if (process < 0)
         fail(103, 0);
 
@@ -285,18 +273,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (elf_load((uint64_t)process, module.bytes, module.size, &entry))
         fail(104, process);
 
-    long stack = invoke(SYSCALL_MEMORY_CREATE, MODULE_STACK_BYTES,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long stack = zero_memory_create(MODULE_STACK_BYTES, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (stack < 0)
         fail(0x300u + (uint64_t)(-stack), process);
-    long mapped = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-                         (uint64_t)stack, (uint64_t)process, MODULE_STACK_VA,
-                         MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0);
+    long mapped = zero_experimental_construction_memory_map_into_process((uint64_t)stack, (uint64_t)process, MODULE_STACK_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE);
     if (mapped)
         fail(0x340u + (uint64_t)(mapped < 0 ? -mapped : mapped), process);
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               (uint64_t)canvas, (uint64_t)process, TERM_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+    if (zero_experimental_construction_memory_map_into_process((uint64_t)canvas, (uint64_t)process, TERM_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(222, process);
 
     zero_experimental_construction_thread_create_request_t thread = {
@@ -313,15 +296,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .rights = ZERO_EXPERIMENTAL_CONSTRUCTION_THREAD_RIGHT_START
             | CAP_RIGHT_CLOSE,
     };
-    long created = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE,
-                          (uint64_t)&thread, 0, 0, 0, 0, 0);
+    long created = zero_experimental_construction_thread_create(&thread);
     if (created < 0)
         fail(106, process);
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START,
-               (uint64_t)created, 0, 0, 0, 0, 0))
+    if (zero_experimental_construction_thread_start((uint64_t)created))
         fail(107, process);
 
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         fail(108, process);
     zero_experimental_wait_process_wait_descriptor_t wait = {
@@ -329,8 +310,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
         .deadline_ns = (uint64_t)now + WAIT_BUDGET_NS,
     };
-    long waited = invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT,
-                         (uint64_t)process, (uint64_t)&wait, 0, 0, 0, 0);
+    long waited = zero_experimental_wait_process_wait((uint64_t)process, &wait);
     if (waited)
         fail(0x120u + (uint64_t)(waited < 0 ? -waited : waited), process);
     if (wait.exit_record.record_size != sizeof(wait.exit_record))
@@ -357,6 +337,6 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     static const char message[] =
         "ones: third-party terminal rendered in ring 3 and blitted to the framebuffer\\n";
     ones_serial_write(&g_log, message, sizeof(message) - 1);
-    (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
+    (void)zero_thread_exit();
     __builtin_trap();
 }

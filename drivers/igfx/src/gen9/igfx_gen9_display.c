@@ -115,17 +115,13 @@ void igfx_gen9_display_close(igfx_gen9_display_t *display)
     if (!display)
         return;
     if (display->fb.grant >= 0)
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE,
-            (uint64_t)display->fb.grant, 0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)display->fb.grant);
     if (display->gtt.grant >= 0)
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE,
-            (uint64_t)display->gtt.grant, 0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)display->gtt.grant);
     if (display->mmio.grant >= 0)
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE,
-            (uint64_t)display->mmio.grant, 0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)display->mmio.grant);
     if (display->mmio.space >= 0)
-        (void)zero_syscall6(SYSCALL_CAP_CLOSE,
-            (uint64_t)display->mmio.space, 0, 0, 0, 0, 0);
+        (void)zero_cap_close((uint64_t)display->mmio.space);
     *display = (igfx_gen9_display_t) { 0 };
 }
 

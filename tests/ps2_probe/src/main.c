@@ -37,6 +37,10 @@ static ones_serial_t g_log;
 #include "event.h"
 #include "probe_boot.h"
 #include "ps2_discovery.h"
+#include <zero/experimental/construction_syscall.h>
+#include <zero/experimental/endpoint_syscall.h>
+#include <zero/experimental/resource_grant_syscall.h>
+#include <zero/experimental/wait_syscall.h>
 
 #define CHILD_CODE_VA UINT64_C(0x400000)
 #define CHILD_STACK_VA UINT64_C(0x4800000)
@@ -64,26 +68,18 @@ static ones_serial_t g_log;
 /* client 收事件的预算：与 driver 的投递预算对齐。 */
 #define CLIENT_WAIT_BUDGET_NS UINT64_C(15000000000)
 
-static long invoke(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
-                   uint64_t d, uint64_t e, uint64_t f)
-{
-    return zero_syscall6(number, a, b, c, d, e, f);
-}
-
 static __attribute__((noreturn)) void fail(uint64_t status, long child)
 {
     if (child > 0) {
-        invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_TERMINATE, child,
-               status, 0, 0, 0, 0);
-        long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+        zero_experimental_construction_process_terminate(child, status);
+        long now = zero_clock_monotonic();
         if (now >= 0) {
             zero_experimental_wait_process_wait_descriptor_t wait = {
                 .size = sizeof(wait),
                 .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
                 .deadline_ns = (uint64_t)now + WAIT_BUDGET_NS,
             };
-            invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, child,
-                   (uint64_t)&wait, 0, 0, 0, 0);
+            zero_experimental_wait_process_wait(child, &wait);
         }
     }
     process_exit(status);
@@ -100,8 +96,7 @@ static long create_grant(long space, uint16_t kind, uint64_t base,
         .length = length,
         .rights = rights,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_CREATE,
-                  (uint64_t)space, (uint64_t)&request, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_create((uint64_t)space, &request);
 }
 
 static long describe(long grant)
@@ -110,8 +105,7 @@ static long describe(long grant)
         .size = sizeof(description),
         .epoch = ZERO_EXPERIMENTAL_RESOURCE_GRANT_ABI_EPOCH,
     };
-    return invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_DESCRIBE,
-                  (uint64_t)grant, (uint64_t)&description, 0, 0, 0, 0);
+    return zero_experimental_resource_grant_describe((uint64_t)grant, &description);
 }
 
 /* 撤根之后 leaf 必须失效：0x300 + errno 把实际错误码带出去。 */
@@ -153,27 +147,21 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
 
     /* 每个线程一个栈：栈区间必须已经映射，否则 THREAD_CREATE 直接拒绝。 */
     for (unsigned i = 0; i < plan->thread_count; ++i) {
-        long stack = invoke(SYSCALL_MEMORY_CREATE, CHILD_STACK_BYTES,
-            CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+        long stack = zero_memory_create(CHILD_STACK_BYTES, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
         if (stack < 0
-            || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-                   stack, plan->process, plan->threads[i].stack_va,
-                   MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+            || zero_experimental_construction_memory_map_into_process(stack, plan->process, plan->threads[i].stack_va, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
             fail(fail_base + 2, plan->process);
     }
 
-    long boot_memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long boot_memory = zero_memory_create(ZERO_PAGE_SIZE, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (boot_memory < 0
-        || invoke(SYSCALL_MEMORY_MAP, boot_memory, PARENT_BOOT_VA,
-               MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0, 0))
+        || zero_memory_map(boot_memory, PARENT_BOOT_VA, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(fail_base + 3, plan->process);
     for (unsigned i = 0; i < plan->boot_size; ++i)
         ((volatile unsigned char *)PARENT_BOOT_VA)[i] =
             ((const unsigned char *)plan->boot)[i];
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               boot_memory, plan->process, CHILD_BOOT_VA, MEMORY_PROT_READ, 0, 0)
-        || invoke(SYSCALL_MEMORY_UNMAP, boot_memory, 0, 0, 0, 0, 0))
+    if (zero_experimental_construction_memory_map_into_process(boot_memory, plan->process, CHILD_BOOT_VA, MEMORY_PROT_READ)
+        || zero_memory_unmap(boot_memory))
         fail(fail_base + 3, plan->process);
 
     /* 先把所有线程建好，再一起 start：先启动的那个不能抢到"还没建好"的状态。 */
@@ -192,15 +180,13 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
             .initial_argument0 = CHILD_BOOT_VA,
             .initial_argument1 = plan->threads[i].argument1,
         };
-        long thread = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_CREATE,
-            (uint64_t)&request, 0, 0, 0, 0, 0);
+        long thread = zero_experimental_construction_thread_create(&request);
         if (thread < 0)
             fail(fail_base + 4, plan->process);
         threads[i] = thread;
     }
     for (unsigned i = 0; i < plan->thread_count; ++i)
-        if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_THREAD_START,
-                threads[i], 0, 0, 0, 0, 0))
+        if (zero_experimental_construction_thread_start(threads[i]))
             fail(fail_base + 4, plan->process);
 }
 
@@ -208,7 +194,7 @@ static void launch_child(const launch_plan_t *plan, uint64_t fail_base)
 static uint64_t wait_child_exit(long child, uint64_t identity,
                                 uint64_t fail_base)
 {
-    long now = invoke(SYSCALL_CLOCK_MONOTONIC, 0, 0, 0, 0, 0, 0);
+    long now = zero_clock_monotonic();
     if (now < 0)
         fail(fail_base, child);
     zero_experimental_wait_process_wait_descriptor_t wait = {
@@ -216,8 +202,7 @@ static uint64_t wait_child_exit(long child, uint64_t identity,
         .version = ZERO_EXPERIMENTAL_WAIT_ABI_EPOCH,
         .deadline_ns = (uint64_t)now + WAIT_BUDGET_NS,
     };
-    if (invoke(ZERO_EXPERIMENTAL_WAIT_SYSCALL_PROCESS_WAIT, child,
-               (uint64_t)&wait, 0, 0, 0, 0)
+    if (zero_experimental_wait_process_wait(child, &wait)
         || wait.exit_record.record_size != sizeof(wait.exit_record)
         || wait.exit_record.record_version
             != ZERO_EXPERIMENTAL_WAIT_PROCESS_EXIT_RECORD_VERSION
@@ -238,16 +223,14 @@ static long create_process(uint64_t quota_domain, uint64_t rights,
         .rights = rights,
         .abi_identity = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_IDENTITY_ZERO_NATIVE,
     };
-    long process = invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_CREATE,
-        (uint64_t)&create, 0, 0, 0, 0, 0);
+    long process = zero_experimental_construction_process_create(&create);
     if (process < 0)
         return process;
     zero_experimental_construction_process_inspect_descriptor_t inspect = {
         .size = sizeof(inspect),
         .version = ZERO_EXPERIMENTAL_CONSTRUCTION_ABI_EPOCH,
     };
-    if (invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_PROCESS_INSPECT, process,
-               (uint64_t)&inspect, 0, 0, 0, 0)
+    if (zero_experimental_construction_process_inspect(process, &inspect)
         || inspect.state != ZERO_EXPERIMENTAL_CONSTRUCTION_PROCESS_STATE_INERT
         || inspect.process_identity == 0)
         return -1;
@@ -259,11 +242,9 @@ static long create_process(uint64_t quota_domain, uint64_t rights,
 /* 一页 guest 可写的共享内存，映射进目标进程的指定 VA。 */
 static long map_shared_page(long process, uint64_t va, uint64_t fail_status)
 {
-    long memory = invoke(SYSCALL_MEMORY_CREATE, ZERO_PAGE_SIZE,
-        CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0, 0, 0, 0);
+    long memory = zero_memory_create(ZERO_PAGE_SIZE, CAP_RIGHT_MEMORY_MAP | CAP_RIGHT_CLOSE, 0);
     if (memory < 0
-        || invoke(ZERO_EXPERIMENTAL_CONSTRUCTION_SYSCALL_MEMORY_MAP_INTO_PROCESS,
-               memory, process, va, MEMORY_PROT_READ | MEMORY_PROT_WRITE, 0, 0))
+        || zero_experimental_construction_memory_map_into_process(memory, process, va, MEMORY_PROT_READ | MEMORY_PROT_WRITE))
         fail(fail_status, process);
     return memory;
 }
@@ -331,8 +312,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * PIO 根空间：两个端口不连续，所以是两份单字节 leaf，不是一段加宽范围。
      * 加宽成 0x60 长度 5 会把 0x61..0x63 一起拿走，那是扩权不是适配。
      */
-    long pio_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO, 0, 0, 0, 0, 0);
+    long pio_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_PIO);
     if (pio_space < 0)
         fail(102, 0);
     if (ones_serial_open(&g_log, pio_space, 0x2f8u) < 0)
@@ -369,8 +349,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * IRQ 根空间：两条 leaf（键盘 1、指针 12）分别 CREATE，装进同一个驱动进程。
      * 每份 grant 只表达一段 IRQ 范围；第二路不是"加宽第一路"。
      */
-    long irq_space = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_ROOT_OPEN,
-        ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ, 0, 0, 0, 0, 0);
+    long irq_space = zero_experimental_resource_grant_root_open(ZERO_EXPERIMENTAL_RESOURCE_GRANT_KIND_IRQ);
     if (irq_space < 0)
         fail(141, 0);
     long irq_grant = create_grant(irq_space,
@@ -411,16 +390,13 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         fail(110, 0);
 
     /* 四份 leaf 各自 INSTALL：句柄号写进 child 的 boot 结构。 */
-    long data_handle = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
-        (uint64_t)child, (uint64_t)data_grant, 0, 0, 0, 0);
+    long data_handle = zero_experimental_resource_grant_install((uint64_t)child, (uint64_t)data_grant);
     if (data_handle <= 0)
         fail(111, child);
-    long status_handle = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
-        (uint64_t)child, (uint64_t)status_grant, 0, 0, 0, 0);
+    long status_handle = zero_experimental_resource_grant_install((uint64_t)child, (uint64_t)status_grant);
     if (status_handle <= 0)
         fail(112, child);
-    long irq_handle = invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
-        (uint64_t)child, (uint64_t)irq_grant, 0, 0, 0, 0);
+    long irq_handle = zero_experimental_resource_grant_install((uint64_t)child, (uint64_t)irq_grant);
     if (irq_handle <= 0)
         fail(113, child);
     /*
@@ -428,8 +404,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * 不同 slot（IRQ 12）必须装成功。
      */
     long pointer_irq_handle =
-        invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_INSTALL,
-            (uint64_t)child, (uint64_t)pointer_irq_grant, 0, 0, 0, 0);
+        zero_experimental_resource_grant_install((uint64_t)child, (uint64_t)pointer_irq_grant);
     if (pointer_irq_handle <= 0)
         fail(114, child);
     if (pointer_irq_handle == irq_handle)
@@ -457,8 +432,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         .quota_domain = facts.root_quota_domain,
         .lifetime_owner_process = 0,
     };
-    long endpoint = invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_CREATE,
-        (uint64_t)&endpoint_create, 0, 0, 0, 0, 0);
+    long endpoint = zero_experimental_endpoint_create(&endpoint_create);
     if (endpoint < 0)
         fail(150, child);
 
@@ -467,10 +441,8 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
     if (client < 0)
         fail(151, child);
 
-    long driver_event = invoke(SYSCALL_CAP_DERIVE, endpoint, child,
-        ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND | CAP_RIGHT_CLOSE, 0, 0, 0);
-    long client_event = invoke(SYSCALL_CAP_DERIVE, endpoint, client,
-        ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_RECEIVE | CAP_RIGHT_CLOSE, 0, 0, 0);
+    long driver_event = zero_cap_derive(endpoint, child, ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_SEND | CAP_RIGHT_CLOSE, 0, 0);
+    long client_event = zero_cap_derive(endpoint, client, ZERO_EXPERIMENTAL_ENDPOINT_RIGHT_RECEIVE | CAP_RIGHT_CLOSE, 0, 0);
     if (driver_event < 0 || client_event < 0)
         fail(153, child);
 
@@ -542,8 +514,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * 驱动已经退出，root 关掉发送侧：客户端必须从通道上看到关闭而正常收尾，
      * 而不是靠自己的 deadline 超时。这是"事件源消失对客户端可见"的证人。
      */
-    if (invoke(ZERO_EXPERIMENTAL_ENDPOINT_SYSCALL_SHUTDOWN, endpoint,
-            ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND, 0, 0, 0, 0))
+    if (zero_experimental_endpoint_shutdown(endpoint, ZERO_EXPERIMENTAL_ENDPOINT_SHUTDOWN_SEND))
         fail(126, child);
     uint64_t client_status = wait_child_exit(client, client_identity, 182);
     if (client_status != 0)
@@ -553,23 +524,21 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
      * 撤销的判据是"撤根之后子 leaf 失效"，不是"RELEASE 返回 0"。
      * driver 退出时端口没有留租约、两路 IRQ 都用 ACK_REARM 收尾，后置条件成立。
      */
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-               (uint64_t)pio_space, 0, 0, 0, 0, 0))
+    if (zero_experimental_resource_grant_release((uint64_t)pio_space))
         fail(119, child);
     expect_revoked(data_grant, 1);
     expect_revoked(status_grant, 2);
-    if (invoke(ZERO_EXPERIMENTAL_RESOURCE_GRANT_SYSCALL_RELEASE,
-               (uint64_t)irq_space, 0, 0, 0, 0, 0))
+    if (zero_experimental_resource_grant_release((uint64_t)irq_space))
         fail(144, child);
     expect_revoked(irq_grant, 3);
     expect_revoked(pointer_irq_grant, 4);
 
-    if (invoke(SYSCALL_CAP_CLOSE, endpoint, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)data_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)status_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)pointer_irq_grant, 0, 0, 0, 0, 0)
-        || invoke(SYSCALL_CAP_CLOSE, (uint64_t)irq_space, 0, 0, 0, 0, 0))
+    if (zero_cap_close(endpoint)
+        || zero_cap_close((uint64_t)data_grant)
+        || zero_cap_close((uint64_t)status_grant)
+        || zero_cap_close((uint64_t)irq_grant)
+        || zero_cap_close((uint64_t)pointer_irq_grant)
+        || zero_cap_close((uint64_t)irq_space))
         fail(128, 0);
 
     /* 上面刚把 PIO 根空间 RELEASE 掉做撤销判据，日志授权跟着失效了：重开一份。 */
@@ -580,7 +549,7 @@ __attribute__((noreturn)) void ones_init(uint64_t bootstrap, uint64_t bytes)
         "delivered press+release and pointer movement\n";
     ones_serial_write(&g_log, message, sizeof(message) - 1);
     /* PIO 空间留到这句话之后：COM2 的写授权是从它派生的。 */
-    (void)invoke(SYSCALL_CAP_CLOSE, (uint64_t)pio_space, 0, 0, 0, 0, 0);
-    (void)invoke(SYSCALL_THREAD_EXIT, 0, 0, 0, 0, 0, 0);
+    (void)zero_cap_close((uint64_t)pio_space);
+    (void)zero_thread_exit();
     __builtin_trap();
 }
